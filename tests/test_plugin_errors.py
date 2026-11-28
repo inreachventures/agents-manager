@@ -277,7 +277,11 @@ def test_deeply_nested_errors_file_is_harmless(pdir):
     assert plugins.persisted_errors() == []
 
 
-def test_errors_file_with_a_timestamp_too_big_for_a_float_is_harmless(pdir):
+@pytest.mark.parametrize("at", ["1" + "0" * 400, "NaN", "1e999", "-Infinity"])
+def test_errors_file_entry_with_an_unusable_timestamp_is_skipped(pdir, at):
     errors_file().parent.mkdir(parents=True, exist_ok=True)
-    errors_file().write_text('[{"plugin": "demo", "what": "badge", "reason": "x", "at": 1' + "0" * 400 + "}]")
-    assert plugins.persisted_errors() == []
+    errors_file().write_text(
+        f'[{{"plugin": "demo", "what": "badge", "reason": "x", "at": {at}}},'
+        ' {"plugin": "demo", "what": "watch", "reason": "y", "at": 5}]'
+    )
+    assert [(e.what, e.at) for e in plugins.persisted_errors()] == [("watch", 5)]
