@@ -157,8 +157,6 @@ right-click a workstream:
 Quitting the app leaves the sessions running. [`macos/README.md`](macos/README.md) covers the rest of the window;
 [wm in the terminal](docs/cli.md) has the dashboard's keys and the commands.
 
-To extend wm with your own hooks, commands, badges and pages, see the [plugin author's reference](docs/plugins.md).
-
 **From the chat:** ask Claude, and it runs `wm` for you.
 
 - *"We also need acme-mobile."* Claude attaches the repo.
@@ -178,6 +176,31 @@ code_roots = ["~/code"]                # folders holding your repos; their check
 repos = ["~/elsewhere/side-project"]   # single repos kept elsewhere, protected the same way
 workstreams_dir = "~/workstreams"      # where workstream folders are created
 ```
+
+## Plugins
+
+Features that only some people want live outside wm, as plugins. A plugin is a folder in
+`~/.agents-manager/plugins/`, usually its own git repo, with a `plugin.toml` manifest and a `plugin.py` that registers
+what it adds:
+
+- **Hooks:** run on Claude Code hook events in every workstream's session.
+- **Commands:** a `wm <command>` of its own.
+- **`CLAUDE.md` sections:** text added to every workstream's `CLAUDE.md`, or a replacement for one of wm's sections.
+- **App-server work:** requests its pages call, badges on a workstream's row, files to watch, jobs on a timer, and
+  clean-up when a workstream is archived.
+- **Pages:** HTML pages the app shows in the main area or a side panel, which talk to the plugin through `window.wm`.
+
+Install one by cloning it into the plugins folder; it is on straight away, and the app reloads when the folder changes:
+
+```sh
+git clone <url> ~/.agents-manager/plugins/<name>
+wm plugins             # what is installed, on, off or skipped, and why
+wm plugins off <name>  # or Settings → Plugins
+```
+
+A plugin can't break wm: one that fails to load is skipped, and an error in one of its handlers is logged and shown
+by `wm doctor` and in the app, while everything else carries on. The
+[plugin author's reference](docs/plugins.md) covers the manifest, the Python API, `window.wm` and a complete example.
 
 ## Limits
 
