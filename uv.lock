@@ -1,10 +1,10 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.11"
 
 [[package]]
 name = "agentmgr"
-version = "0.4.0"
+version = "0.6.2"
 source = { editable = "." }
 dependencies = [
     { name = "rapidfuzz" },
