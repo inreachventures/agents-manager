@@ -84,8 +84,14 @@ def _one_line(text: str) -> str:
     return " ".join(text.split())[:PROMPT_MAX].replace("#", "##")
 
 
+def is_injected(prompt: str) -> bool:
+    """Text Claude Code sends as a user turn on its own (a background task finishing, a slash command's expansion),
+    not a message you typed. It is wrapped in a tag, e.g. "<task-notification>…"."""
+    return prompt.lstrip().startswith("<")
+
+
 def _show_prompt(ws: db.Workstream, prompt: str) -> None:
-    if prompt.strip() and tmux.available():
+    if prompt.strip() and not is_injected(prompt) and tmux.available():
         tmux.set_window_option(ws.key, PROMPT_OPTION, _one_line(prompt))
 
 
@@ -108,7 +114,7 @@ def last_prompt(transcript: Path) -> str:
             if any(b.get("type") == "tool_result" for b in content if isinstance(b, dict)):
                 continue
             content = " ".join(b.get("text", "") for b in content if isinstance(b, dict))
-        if isinstance(content, str) and content.strip() and not content.lstrip().startswith("<"):
+        if isinstance(content, str) and content.strip() and not is_injected(content):
             last = content
     return last
 

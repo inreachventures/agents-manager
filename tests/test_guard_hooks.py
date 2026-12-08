@@ -158,6 +158,11 @@ def test_prompt_bar(env, monkeypatch, capsys, tmp_path):
     run_hook(monkeypatch, capsys, "UserPromptSubmit", {**base, "prompt": "fix  issue #34\nthen\trebase"})
     assert shown[-1] == (ws.key, hooks.PROMPT_OPTION, "fix issue ##34 then rebase")
 
+    # a turn Claude Code injects itself (a background task finishing) keeps your message in the bar
+    run_hook(monkeypatch, capsys, "UserPromptSubmit",
+             {**base, "prompt": "<task-notification> <task-id>b7de</task-id> <status>completed</status>"})
+    assert shown[-1] == (ws.key, hooks.PROMPT_OPTION, "fix issue ##34 then rebase")
+
     transcript = tmp_path / "t.jsonl"
     transcript.write_text("\n".join(json.dumps(e) for e in [
         {"type": "user", "message": {"content": "first ask"}},
