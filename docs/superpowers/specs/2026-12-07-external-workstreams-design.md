@@ -147,3 +147,19 @@ row it already restores.
   `--task-file` skipping intake, `launch` settings surviving `resume`, `--deny-tool` appearing in
   `settings.json`, `wm set --external-id` conflicts and clearing, `find` by each key.
 - `docs/cli.md` gets a short "Creating workstreams from other tools" section with the id convention.
+
+## Changed after review
+
+- **Several ids per workstream.** A workstream often gets a second id later, for example an alert that
+  later gets a GitHub issue. Ids live in their own table, `external_ids(external_id PRIMARY KEY, ws_key)`,
+  instead of one column, and the primary key still keeps an id to one workstream, races included.
+  Launch settings stay in the side table `ws_extra`. Ids an earlier build stored in `ws_extra.external_id`
+  are moved into `external_ids` on connect; the old column stays so that build keeps working.
+- **`wm set --external-id` adds** an id (no change if the workstream holds it already, an error naming
+  the holder if another does), and `--remove-external-id` removes one. The empty-string clear is gone.
+  A `--repo NAME@BRANCH` match adds the caller's id to the workstream on the branch.
+- **`find --json` and `ls --json` report `external_ids`** (a list, in the order added) instead of
+  `external_id`, and **`launch`** (the stored permission mode, env and deny rules, or `null`).
+  `wm set KEY --clear-launch` removes the stored launch settings.
+- `--permission-mode` only accepts the modes `claude` accepts; anything else is a usage error and
+  nothing is created.
