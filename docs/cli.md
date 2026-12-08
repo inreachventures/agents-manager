@@ -97,7 +97,7 @@ workstream later. To free an id, run `wm set KEY --external-id ""` on the workst
 | `--permission-mode MODE` | Passed to `claude --permission-mode`. Stored with the workstream and used again by `resume` and `unarchive`. |
 | `--env KEY=VALUE` (repeatable) | Added to the session's environment and applied again on `resume`. Values are stored in plain text in `wm`'s database, so do not put secrets in them. |
 | `--deny-tool RULE` (repeatable) | Added to the workstream's `.claude/settings.json` deny rules. Deny rules hold in every permission mode. |
-| `--json` | Print `{"key", "created", "archived", "folder"}` instead of prose. Anything else printed while the workstream is made goes to stderr. Needs `--no-open` when a session starts, so a script cannot hang on `open`. |
+| `--json` | Print `{"key", "created", "archived", "folder"}` instead of prose. Python output from plugins while the workstream is made goes to stderr. Needs `--no-open` when a session starts, so a script cannot hang on `open`. |
 
 ```bash
 wm new --name "queue stuck" --repo acme-web --repo acme-api@fix-retry \
