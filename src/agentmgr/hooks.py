@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -22,6 +23,9 @@ from .plugin import HookContext, HookResult
 
 PROMPT_OPTION = "@wm_prompt"  # shown in the pane's top border by tmux.conf
 PROMPT_MAX = 500
+
+# Claude Code marks text you pasted: <pasted_content id="…"> … </pasted_content id="…">
+PASTED = re.compile(r"<pasted_content\b[^>]*>.*?</pasted_content\b[^>]*>", re.DOTALL)
 
 NEEDS_YOU_NOTIFICATIONS = {"permission_prompt", "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input"}
 
@@ -84,15 +88,18 @@ def _one_line(text: str) -> str:
     return " ".join(text.split())[:PROMPT_MAX].replace("#", "##")
 
 
-def is_injected(prompt: str) -> bool:
-    """Text Claude Code sends as a user turn on its own (a background task finishing, a slash command's expansion),
-    not a message you typed. It is wrapped in a tag, e.g. "<task-notification>…"."""
-    return prompt.lstrip().startswith("<")
+def typed_text(prompt: str) -> str:
+    """The prompt as you wrote it, with each pasted block shown as "[pasted text]"; "" for a turn Claude Code sends on
+    its own. Those are wrapped in a tag: a background task or subagent reporting back ("<task-notification>…"), and in
+    the transcript also a slash command's recorded form ("<command-name>…")."""
+    text = PASTED.sub("[pasted text]", prompt).strip()
+    return "" if text.startswith("<") else text
 
 
 def _show_prompt(ws: db.Workstream, prompt: str) -> None:
-    if prompt.strip() and not is_injected(prompt) and tmux.available():
-        tmux.set_window_option(ws.key, PROMPT_OPTION, _one_line(prompt))
+    text = typed_text(prompt)
+    if text and tmux.available():
+        tmux.set_window_option(ws.key, PROMPT_OPTION, _one_line(text))
 
 
 def last_prompt(transcript: Path) -> str:
@@ -114,8 +121,8 @@ def last_prompt(transcript: Path) -> str:
             if any(b.get("type") == "tool_result" for b in content if isinstance(b, dict)):
                 continue
             content = " ".join(b.get("text", "") for b in content if isinstance(b, dict))
-        if isinstance(content, str) and content.strip() and not is_injected(content):
-            last = content
+        if isinstance(content, str) and typed_text(content):
+            last = typed_text(content)
     return last
 
 

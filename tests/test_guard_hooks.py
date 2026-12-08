@@ -158,25 +158,33 @@ def test_prompt_bar(env, monkeypatch, capsys, tmp_path):
     run_hook(monkeypatch, capsys, "UserPromptSubmit", {**base, "prompt": "fix  issue #34\nthen\trebase"})
     assert shown[-1] == (ws.key, hooks.PROMPT_OPTION, "fix issue ##34 then rebase")
 
-    # a turn Claude Code injects itself (a background task finishing) keeps your message in the bar
+    # a turn Claude Code injects itself (a background task finishing) leaves the bar alone, but Claude is working
+    n = len(shown)
+    run_hook(monkeypatch, capsys, "Stop", base)
     run_hook(monkeypatch, capsys, "UserPromptSubmit",
              {**base, "prompt": "<task-notification> <task-id>b7de</task-id> <status>completed</status>"})
-    assert shown[-1] == (ws.key, hooks.PROMPT_OPTION, "fix issue ##34 then rebase")
+    assert len(shown) == n
+    assert db.get_workstream(db.connect(), ws.key).status == db.WORKING
+
+    # text you pasted first is still your message; the paste itself is abbreviated
+    pasted = '<pasted_content id="a1">\nTraceback (most recent call last):\n  boom\n</pasted_content id="a1">\nwhy?'
+    run_hook(monkeypatch, capsys, "UserPromptSubmit", {**base, "prompt": pasted})
+    assert shown[-1] == (ws.key, hooks.PROMPT_OPTION, "[pasted text] why?")
 
     transcript = tmp_path / "t.jsonl"
     transcript.write_text("\n".join(json.dumps(e) for e in [
         {"type": "user", "message": {"content": "first ask"}},
-        {"type": "user", "message": {"content": "second ask"}},
+        {"type": "user", "message": {"content": '<pasted_content id="b">\nlog\n</pasted_content id="b">\nsecond ask'}},
         {"type": "assistant", "message": {"content": [{"type": "text", "text": "ok"}]}},
         {"type": "user", "message": {"content": [{"type": "tool_result", "content": "out"}]}},
         {"type": "user", "isMeta": True, "message": {"content": "caveat"}},
         {"type": "user", "message": {"content": "<command-name>/clear</command-name>"}},
     ]) + "\nnot json\n")
-    assert hooks.last_prompt(transcript) == "second ask"
+    assert hooks.last_prompt(transcript) == "[pasted text]\nsecond ask"
     assert hooks.last_prompt(tmp_path / "missing.jsonl") == ""
 
     run_hook(monkeypatch, capsys, "SessionStart", {**base, "transcript_path": str(transcript)})
-    assert shown[-1] == (ws.key, hooks.PROMPT_OPTION, "second ask")
+    assert shown[-1] == (ws.key, hooks.PROMPT_OPTION, "[pasted text] second ask")
 
 
 def test_compaction_keeps_status_and_refreshes_claude_md(env, monkeypatch, capsys):
