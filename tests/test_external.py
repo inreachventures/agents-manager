@@ -595,66 +595,6 @@ def test_find_exits_2_on_an_unexpected_error(env, monkeypatch):
     assert result.exit_code == 2 and "database is locked" in result.stderr
 
 
-PREVIOUS_SCHEMA = """
-CREATE TABLE workstreams (
-    key TEXT PRIMARY KEY, ticket TEXT, name TEXT, session_id TEXT NOT NULL UNIQUE, folder TEXT NOT NULL,
-    status TEXT NOT NULL, status_reason TEXT, status_at REAL NOT NULL, created_at REAL NOT NULL, archived_at REAL,
-    drift TEXT
-);
-CREATE TABLE ws_extra (
-    ws_key      TEXT PRIMARY KEY REFERENCES workstreams(key),
-    external_id TEXT UNIQUE,
-    launch      TEXT
-);
-"""
-
-
-def _reconnect():
-    held = getattr(db._local, "conn", None)
-    if held is not None:
-        held[1].close()
-        db._local.conn = None
-    return db.connect()
-
-
-def test_ids_stored_by_the_previous_schema_are_moved(env):
-    import sqlite3
-
-    from typer.testing import CliRunner
-
-    from agentmgr import cli, config
-
-    path = config.get_config().db_path
-    path.parent.mkdir(parents=True, exist_ok=True)
-    _reconnect().close()
-    db._local.conn = None
-    path.unlink()
-    old = sqlite3.connect(path)
-    old.executescript(PREVIOUS_SCHEMA)
-    for key in ("WS-1", "WS-2"):
-        old.execute("INSERT INTO workstreams VALUES (?, NULL, 'old one', ?, '/ws/x', 'stopped', NULL, 1, 1, NULL, "
-                    "NULL)", (key, f"session-{key}"))
-    old.execute("INSERT INTO ws_extra VALUES ('WS-1', 'acme:old', ?)", (db.Launch("plan", {}, []).to_json(),))
-    old.execute("INSERT INTO ws_extra VALUES ('WS-2', NULL, NULL)")
-    old.commit()
-    old.close()
-
-    conn = _reconnect()
-    assert db.all_external_ids(conn) == {"WS-1": ["acme:old"]}
-    assert db.get_launch(conn, "WS-1") == db.Launch("plan", {}, [])
-    assert conn.execute("SELECT count(*) FROM ws_extra WHERE external_id IS NOT NULL").fetchone()[0] == 0
-    found = CliRunner().invoke(cli.app, ["find", "--external-id", "acme:old", "--json"])
-    assert found.exit_code == 0, found.output
-    assert json.loads(found.stdout)["external_ids"] == ["acme:old"]
-
-    db.remove_external_id(conn, "WS-1", "acme:old")
-    # a wm built before external_ids writes the old column; the next connect moves that id too, once
-    conn.execute("UPDATE ws_extra SET external_id = 'acme:older-wm' WHERE ws_key = 'WS-2'")
-    conn = _reconnect()
-    conn = _reconnect()
-    assert db.all_external_ids(conn) == {"WS-2": ["acme:older-wm"]}
-
-
 def test_permission_mode_is_checked_before_anything_is_made(env):
     from typer.testing import CliRunner
 

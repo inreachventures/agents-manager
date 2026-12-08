@@ -87,11 +87,9 @@ CREATE TABLE IF NOT EXISTS seen (
     seen_at REAL NOT NULL
 );
 -- Unattended-launch settings. A table of its own so an older wm, whose insert into workstreams lists every column,
--- still works on a database this wm has used. external_id is no longer written: ids moved to external_ids (see
--- _move_external_ids); the column stays for a wm built before that.
+-- still works on a database this wm has used.
 CREATE TABLE IF NOT EXISTS ws_extra (
     ws_key      TEXT PRIMARY KEY REFERENCES workstreams(key),
-    external_id TEXT UNIQUE,
     launch      TEXT
 );
 -- Callers' ids for a workstream's work (`wm new --external-id`), any number per workstream. The primary key is what
@@ -237,7 +235,6 @@ def _open(path: Path) -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys=ON")
     conn.executescript(SCHEMA)
     _add_columns(conn)
-    _move_external_ids(conn)
     return conn
 
 
@@ -251,18 +248,6 @@ def _add_columns(conn: sqlite3.Connection) -> None:
                 except sqlite3.OperationalError as e:  # another process added it first
                     if "duplicate column" not in str(e):
                         raise
-
-
-def _move_external_ids(conn: sqlite3.Connection) -> None:
-    """Move ids a wm built before external_ids stored in ws_extra into external_ids. Moved, not copied, so an id
-    removed later is not brought back by the next connect. An id both tables hold for different workstreams stays
-    with external_ids' holder. Checked with a read first: this runs on every connect, hooks included."""
-    if conn.execute("SELECT 1 FROM ws_extra WHERE external_id IS NOT NULL LIMIT 1").fetchone() is None:
-        return
-    with transaction(conn):
-        conn.execute("INSERT OR IGNORE INTO external_ids (external_id, ws_key) "
-                     "SELECT external_id, ws_key FROM ws_extra WHERE external_id IS NOT NULL ORDER BY rowid")
-        conn.execute("UPDATE ws_extra SET external_id = NULL WHERE external_id IS NOT NULL")
 
 
 @contextmanager

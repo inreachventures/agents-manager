@@ -153,8 +153,7 @@ row it already restores.
 - **Several ids per workstream.** A workstream often gets a second id later, for example an alert that
   later gets a GitHub issue. Ids live in their own table, `external_ids(external_id PRIMARY KEY, ws_key)`,
   instead of one column, and the primary key still keeps an id to one workstream, races included.
-  Launch settings stay in the side table `ws_extra`. Ids an earlier build stored in `ws_extra.external_id`
-  are moved into `external_ids` on connect; the old column stays so that build keeps working.
+  Launch settings stay in the side table `ws_extra`, which no longer has an id column.
 - **`wm set --external-id` adds** an id (no change if the workstream holds it already, an error naming
   the holder if another does), and `--remove-external-id` removes one. The empty-string clear is gone.
   A `--repo NAME@BRANCH` match adds the caller's id to the workstream on the branch.
