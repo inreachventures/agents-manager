@@ -72,6 +72,7 @@ def regenerate(conn, ws: db.Workstream, cfg: Config | None = None, pending_repos
         pending_repos,
         sections,
         replacements,
+        db.get_launch(conn, ws.key).deny_tools,
     )
     _update_symlink(ws, cfg)
 
@@ -519,9 +520,26 @@ def claude_command(ws: db.Workstream, *, resume: bool, initial_prompt: str | Non
     cmd += ["--allowedTools", ",".join(templates.allowed_tools(ws, cfg.memory_dir, extra))]
     # one memory for all workstreams (the default is per folder, so per workstream)
     cmd += ["--settings", json.dumps({"autoMemoryDirectory": str(cfg.memory_dir)})]
+    if mode := db.get_launch(_conn(), ws.key).permission_mode:
+        cmd += ["--permission-mode", mode]
     if initial_prompt:
         cmd.append(initial_prompt)
     return cmd
+
+
+RESERVED_ENV = ("PATH", "AGENTMGR_WS")
+
+
+def parse_env(pairs: list[str]) -> dict[str, str]:
+    env: dict[str, str] = {}
+    for pair in pairs:
+        key, sep, value = pair.partition("=")
+        if not sep or not key:
+            raise WorkstreamError(f"--env {pair!r} must look like NAME=value")
+        if key in RESERVED_ENV:
+            raise WorkstreamError(f"--env {key} is set by wm and can't be overridden")
+        env[key] = value
+    return env
 
 
 def claude_missing() -> str | None:
@@ -550,7 +568,7 @@ def start_session(ws: db.Workstream, initial_prompt: str | None = None, resume: 
     tmux.prune_views()  # an app view whose session was killed by an older wm still runs the previous Claude
     tmux.new_session(
         ws.key, ws.path, claude_command(ws, resume=resume, initial_prompt=initial_prompt),
-        env={"AGENTMGR_WS": ws.key, "PATH": session_path()},
+        env={**db.get_launch(_conn(), ws.key).env, "AGENTMGR_WS": ws.key, "PATH": session_path()},
     )
 
 
