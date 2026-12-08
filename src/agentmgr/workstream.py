@@ -154,7 +154,8 @@ def split_repo_query(query: str) -> tuple[str, str | None]:
 
 TASK_FILE_PROMPT = f"{templates.TASK_FILE} is written. Start on it now."
 
-# What `claude --permission-mode` accepts
+# The choices `claude --help` lists for --permission-mode (checked against Claude Code 2.1). Checked here so a typo
+# fails before a workstream is made instead of killing its session; update this when claude adds or drops a mode.
 PERMISSION_MODES = ("acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan")
 
 
