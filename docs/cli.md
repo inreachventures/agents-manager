@@ -56,7 +56,8 @@ The dashboard and Claude both use these; `wm <command> --help` explains each.
 | Command | What it does |
 |---|---|
 | `wm new` | Create a workstream. With no arguments you land in Claude and describe the task |
-| `wm set` | Set a workstream's 3-word name and/or ticket id |
+| `wm set` | Set a workstream's 3-word name and ticket id, add or remove external ids, clear launch settings |
+| `wm find` | Print the workstream holding an external id, or working on a repo's branch |
 | `wm add-repo` | Attach a repo: creates the worktree and branch inside the workstream folder |
 | `wm remove-repo` | Detach a repo, only if it has no uncommitted changes or commits of its own (unless `--force`) |
 | `wm open` | Switch to (or attach) a workstream's session; resumes it if it stopped |
@@ -68,3 +69,104 @@ The dashboard and Claude both use these; `wm <command> --help` explains each.
 | `wm repos` | List (or fuzzy-match) repos under the code roots |
 | `wm branches` | List the local and remote branches of a repo |
 | `wm doctor` | Check the required tools |
+
+## Creating workstreams from other tools
+
+A script, a scheduled job or another agent can create a workstream with `wm new` and look one up
+later with `wm find`. The caller gives each piece of work an external id. `wm` keeps it with the
+workstream and refuses to create a second workstream for the same id.
+
+### External ids
+
+An id is a string of 1 to 200 characters. Use these forms so that tools and people agree:
+
+- `github:<owner>/<repo>#<number>` for an issue or pull request, lower-case, for example `github:acme/web#12`
+- `linear:<KEY-N>` for a Linear ticket, for example `linear:ACME-41`
+- your own prefix for anything else, for example `acme-alerts:queue-stuck@2026-12-07`
+
+A workstream can hold several ids, for example the alert that started it and the issue opened for
+it later, but an id belongs to one workstream at most. An id stays taken after its workstream is
+archived, so the same work does not get a second workstream later. To free an id, run
+`wm set KEY --remove-external-id ID` on the workstream that holds it.
+
+### `wm new` options for callers
+
+| Option | Behaviour |
+|---|---|
+| `--external-id ID` | If a workstream (active or archived) already holds `ID`, nothing is created, the existing one is reported and the exit code is 0. Otherwise the workstream is created and `ID` is stored. |
+| `--repo NAME@BRANCH` | Attach `NAME` on the existing branch `BRANCH`, as `wm add-repo --branch` does. If an active workstream is already on that repo and branch, nothing is created and that workstream is reported; with `--external-id`, the id is added to it unless another workstream holds it. Plain `--repo NAME` is unchanged. |
+| `--task-file PATH` | Copy the file to the new workstream's `TASK.md` before `CLAUDE.md` is generated, so the session skips intake. Needs `--name`. Without `--task`, the session's first prompt is `TASK.md is written. Start on it now.`, so it starts on the task at once. |
+| `--permission-mode MODE` | Passed to `claude --permission-mode`: one of `acceptEdits`, `auto`, `bypassPermissions`, `manual`, `dontAsk` or `plan`; any other value is a usage error. Stored with the workstream and used again by `resume` and `unarchive`. |
+| `--env KEY=VALUE` (repeatable) | Added to the session's environment and applied again on `resume`. Values are stored in plain text in `wm`'s database, so do not put secrets in them. |
+| `--deny-tool RULE` (repeatable) | Added to the workstream's `.claude/settings.json` deny rules. Deny rules hold in every permission mode. |
+| `--json` | Print `{"key", "created", "archived", "folder"}` instead of prose. Python output from plugins while the workstream is made goes to stderr. Needs `--no-open` when a session starts, so a script cannot hang on `open`. |
+
+```bash
+wm new --name "queue stuck" --repo acme-web --repo acme-api@fix-retry \
+  --external-id acme-alerts:queue-stuck@2026-12-07 --task-file brief.md \
+  --permission-mode auto --env AWS_PROFILE=acme-readonly --deny-tool "Bash(rm *)" \
+  --no-open --json
+```
+
+The session is started with the caller's environment, so the caller's `PATH` must reach `tmux` and
+`claude`. A scheduled job often has a shorter `PATH` than a terminal does.
+
+Run `wm` with a clean environment: drop the caller's own session variables and pass what the
+session needs with `--env`. The tmux server copies the environment of the command that starts it,
+and every session after that starts from that copy. So when a script's `wm new` is the first `wm`
+command after a reboot, every later session inherits the script's environment, including the ones
+the user opens from the dashboard or the app.
+
+`--adopt` cannot be combined with `--external-id`, `--task-file`, `--permission-mode`, `--env`,
+`--deny-tool`, `--json` or a `--repo NAME@BRANCH`.
+
+The id is checked before anything is made and stored once the workstream row exists, so of two
+callers racing with the same id only one creates a workstream. The other is told the winner's key
+while the winner may still be attaching repos or starting its session. If the winner then fails,
+its workstream and id are removed, and the next call with that id creates the workstream afresh.
+
+The `--permission-mode`, `--env` and `--deny-tool` settings are kept until
+`wm set KEY --clear-launch` removes them; the session started after that runs with the defaults.
+
+### `wm find`
+
+```bash
+wm find --external-id github:acme/web#12 --json
+wm find --repo acme-web --branch ws-4-fix-retry
+```
+
+Give either `--external-id`, or `--repo` together with `--branch`. An id finds the workstream
+holding it among all of that workstream's ids. It prints the workstream's key, or with `--json` an
+object:
+
+```json
+{"key": "WS-4", "archived": false, "folder": "/Users/you/workstreams/WS-4",
+ "external_ids": ["acme-alerts:queue-stuck@2026-12-07", "github:acme/web#12"],
+ "launch": {"permission_mode": "auto", "env": {"AWS_PROFILE": "acme-readonly"}, "deny_tools": ["Bash(rm *)"]}}
+```
+
+`external_ids` lists the ids in the order they were added, and is empty when there are none.
+`launch` is `null` when the workstream has no stored launch settings. A repo name is matched like in
+`wm add-repo`. Archived workstreams are found by id but not by branch.
+
+### `wm set --external-id`
+
+`wm set KEY --external-id ID` adds an id to an existing workstream, for example one a person
+started by hand. It succeeds without change if `KEY` already holds `ID`, and fails naming the holder
+if another workstream does. `wm set KEY --remove-external-id ID` removes one of its ids; removing
+an id it does not hold changes nothing and prints a note.
+`wm set KEY --clear-launch` forgets its stored permission mode, environment and deny rules. Without
+`--name` or `--ticket`, these options also work on an archived workstream. `wm ls --json` shows each
+workstream's `external_ids` and `launch` as `wm find --json` does. These two JSON outputs are the
+only place `wm` prints stored `--env` values.
+
+### Exit codes
+
+| Command | 0 | 1 | 2 |
+|---|---|---|---|
+| `wm new` | created, or an existing workstream was reported | invalid options or a failure | usage error, including an unknown `--permission-mode` |
+| `wm find` | found | nothing found (no output on stdout or stderr) | invalid options, a repo not matched or ambiguous, or any other error |
+| `wm set` | set | the id is held by another workstream, or invalid input | usage error |
+
+A usage error is one the command line parser catches before `wm` runs: an unknown option or an
+option missing its value. Every command exits 2 on one.

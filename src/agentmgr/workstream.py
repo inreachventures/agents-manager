@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shlex
@@ -18,6 +19,15 @@ from .config import Config, get_config
 
 class WorkstreamError(RuntimeError):
     pass
+
+
+class AlreadyExists(WorkstreamError):
+    """`new` found a workstream already holding the external id or working on the branch; `ws` is that workstream.
+    `what` completes a sentence about it: "already holds external id 'x'"."""
+
+    def __init__(self, what: str, ws: db.Workstream):
+        super().__init__(f"{ws.key} {what}")
+        self.ws = ws
 
 
 class BranchOnOrigin(WorkstreamError):
@@ -72,6 +82,7 @@ def regenerate(conn, ws: db.Workstream, cfg: Config | None = None, pending_repos
         pending_repos,
         sections,
         replacements,
+        db.get_launch(conn, ws.key).deny_tools,
     )
     _update_symlink(ws, cfg)
 
@@ -123,26 +134,101 @@ def _update_symlink(ws: db.Workstream, cfg: Config) -> None:
             target.symlink_to(ws.path.name)
 
 
-def is_intake(ws: db.Workstream, repo_count: int) -> bool:
-    return not (ws.name and repo_count and (ws.path / templates.TASK_FILE).exists())
-
-
 # ---------------------------------------------------------------------------- new
 
 
+MAX_EXTERNAL_ID = 200
+
+
+def _check_external_id(external_id: str) -> None:
+    if not 0 < len(external_id) <= MAX_EXTERNAL_ID:
+        raise WorkstreamError(f"the external id must be 1 to {MAX_EXTERNAL_ID} characters")
+
+
+def split_repo_query(query: str) -> tuple[str, str | None]:
+    repo_query, at, branch = query.partition("@")
+    if at and not branch:
+        raise WorkstreamError(f"{query!r} has no branch after '@'")
+    return repo_query, branch or None
+
+
+TASK_FILE_PROMPT = f"{templates.TASK_FILE} is written. Start on it now."
+
+# The choices `claude --help` lists for --permission-mode (checked against Claude Code 2.1). Checked here so a typo
+# fails before a workstream is made instead of killing its session; update this when claude adds or drops a mode.
+PERMISSION_MODES = ("acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan")
+
+
+def check_permission_mode(mode: str) -> None:
+    if mode not in PERMISSION_MODES:
+        raise WorkstreamError(f"permission mode {mode!r} is not one of {', '.join(PERMISSION_MODES)}")
+
+
+def _read_task_file(task_file: Path) -> str:
+    if not task_file.is_file():
+        raise WorkstreamError(f"task file {task_file} does not exist")
+    try:
+        return task_file.read_text(encoding="utf-8")
+    except UnicodeDecodeError as e:
+        raise WorkstreamError(f"task file {task_file} is not UTF-8 text") from e
+    except OSError as e:
+        raise WorkstreamError(f"can't read task file {task_file}: {e}") from e
+
+
+def _task_file_text(text: str, key: str, ticket: str | None, name: str | None) -> str:
+    if text.startswith(("---\n", "---\r\n")):
+        return text
+    return f"---\nkey: {key}\nticket: {ticket or ''}\nname: {name}\n---\n{text}"
+
+
+def _on_branch(conn, repo_name: str, branch: str, external_id: str | None) -> None:
+    """AlreadyExists if an active workstream is on the repo's branch. It also gets the caller's id, so the next call
+    finds it by id; unless another workstream holds the id, when it is left where it is."""
+    holder = db.find_on_branch(conn, repo_name, branch)
+    if holder is None:
+        return
+    if external_id:
+        with contextlib.suppress(db.ExternalIdTaken):
+            db.add_external_id(conn, holder.key, external_id)
+    raise AlreadyExists(f"is already working on {repo_name} branch {branch}", holder)
+
+
 def new(ticket: str | None = None, name: str | None = None, repo_queries: list[str] | None = None,
-        task: str | None = None, launch: bool = True) -> db.Workstream:
+        task: str | None = None, launch: bool = True, external_id: str | None = None,
+        task_file: Path | None = None, launch_settings: db.Launch | None = None) -> db.Workstream:
     cfg = get_config()
-    if launch:
-        _check_session_tools()  # before anything is made for a session that can't start
     conn = _conn()
-    cfg.workstreams_dir.mkdir(parents=True, exist_ok=True)
-    ticket = naming.normalize_ticket(ticket) if ticket else None
-    name = naming.normalize_name(name) if name else None
+    split_queries = [split_repo_query(q) for q in (repo_queries or [])]
+    if external_id is not None:
+        _check_external_id(external_id)
+    if task_file and not name:
+        raise WorkstreamError("--task-file needs --name")
+    if any(branch for _, branch in split_queries) and not name:
+        raise WorkstreamError("a repo given as NAME@BRANCH needs --name")
+    if launch_settings and launch_settings.permission_mode:
+        check_permission_mode(launch_settings.permission_mode)
+    # A repeat call returns the existing workstream before anything else can fail: no session tools on PATH, or a
+    # repo no longer under the code roots. The branch check first takes the repo as named, then as matched below.
+    if external_id and (holder := db.find_by_external_id(conn, external_id)):
+        raise AlreadyExists(f"already holds external id {external_id!r}", holder)
+    for repo_query, branch in split_queries:
+        if branch:
+            _on_branch(conn, repo_query, branch, external_id)
 
     # validate repos up front so a typo fails before anything is created
     available = repos.discover(cfg)
-    matched = [repos.match(q, available) for q in (repo_queries or [])]
+    matched = [repos.match(q, available) for q, _ in split_queries]
+    branches = [branch for _, branch in split_queries]
+    for repo, branch in zip(matched, branches, strict=True):
+        if branch:
+            _on_branch(conn, repo.name, branch, external_id)
+
+    task_text = _read_task_file(task_file) if task_file else None
+    if launch:
+        _check_session_tools()  # before anything is made for a session that can't start
+    cfg.workstreams_dir.mkdir(parents=True, exist_ok=True)
+    ticket = naming.normalize_ticket(ticket) if ticket else None
+    name = naming.normalize_name(name) if name else None
 
     if ticket:
         _ensure_ticket_free(conn, ticket)
@@ -166,11 +252,26 @@ def new(ticket: str | None = None, name: str | None = None, repo_queries: list[s
     folder.mkdir(parents=True)
     try:
         db.insert_workstream(conn, ws)
+        if external_id:
+            try:
+                db.add_external_id(conn, key, external_id)
+            except db.ExternalIdTaken as taken:  # another `new` with the same id got there first
+                holder = db.get_workstream(conn, taken.key)
+                if holder is None:
+                    raise WorkstreamError(
+                        f"external id {external_id!r} was taken by another workstream that no longer exists; retry"
+                    ) from taken
+                raise AlreadyExists(f"already holds external id {external_id!r}", holder) from taken
+        if launch_settings:
+            db.set_launch(conn, key, launch_settings)
+        if task_text is not None:
+            (folder / templates.TASK_FILE).write_text(_task_file_text(task_text, key, ticket, name), encoding="utf-8")
         pending = [r.name for r in matched]
         if name:
-            for r in matched:
+            for r, branch in zip(matched, branches, strict=True):
                 try:
-                    add_repo(key, r.name, conn=conn, regenerate_files=False)
+                    add_repo(key, r.name, branch=branch, allow_foreign_branch=bool(branch), conn=conn,
+                             regenerate_files=False)
                 except BranchOnOrigin as e:
                     branch = naming.branch_name(key, ticket, name)
                     raise WorkstreamError(
@@ -181,7 +282,7 @@ def new(ticket: str | None = None, name: str | None = None, repo_queries: list[s
             pending = []
         regenerate(conn, ws, cfg, pending_repos=pending)
         if launch:
-            start_session(ws, initial_prompt=task)
+            start_session(ws, initial_prompt=task or (TASK_FILE_PROMPT if task_file else None))
     except BaseException:
         _rollback_new(conn, ws)
         raise
@@ -199,6 +300,7 @@ def _rollback_new(conn, ws: db.Workstream) -> None:
     for link in db.list_repos(conn, ws.key):
         _remove_worktree(link, force=True, delete_branch=link.created_branch)
     conn.execute("DELETE FROM repos WHERE ws_key = ?", (ws.key,))
+    db.delete_extra(conn, ws.key)
     conn.execute("DELETE FROM workstreams WHERE key = ?", (ws.key,))
     tmux.kill_session(ws.key)
     cfg = get_config()
@@ -241,12 +343,28 @@ def new_example() -> db.Workstream | None:
 # ---------------------------------------------------------------------------- set
 
 
-def set_(key: str, name: str | None = None, ticket: str | None = None) -> tuple[db.Workstream, list[str]]:
-    """Set name and/or ticket. Returns (workstream, warnings)."""
+def set_(key: str, name: str | None = None, ticket: str | None = None, external_id: str | None = None,
+         remove_external_id: str | None = None, clear_launch: bool = False) -> tuple[db.Workstream, list[str]]:
+    """Set name and/or ticket, add or remove an external id, clear the launch settings. Returns (workstream, notes).
+    Without a name or ticket it works on archived workstreams too: the ids that need freeing are often the ones
+    archived workstreams still hold."""
     conn = _conn()
-    ws = require(conn, key)
+    if name is None and ticket is None and external_id is None and remove_external_id is None and not clear_launch:
+        raise WorkstreamError(
+            "nothing to set: pass --name, --ticket, --external-id, --remove-external-id and/or --clear-launch")
+    for given in (external_id, remove_external_id):
+        if given is not None:
+            _check_external_id(given)
+    if external_id is not None and external_id == remove_external_id:
+        raise WorkstreamError("--external-id and --remove-external-id name the same id")
+    if name is None and ticket is None:
+        ws = db.get_workstream(conn, key.upper()) or db.get_workstream(conn, key)
+        if not ws:
+            raise WorkstreamError(f"no workstream {key!r}")
+    else:
+        ws = require(conn, key)
     fields: dict = {}
-    warnings: list[str] = []
+    notes: list[str] = []
     if name is not None:
         fields["name"] = naming.normalize_name(name)
     if ticket is not None:
@@ -254,17 +372,46 @@ def set_(key: str, name: str | None = None, ticket: str | None = None) -> tuple[
         if t != ws.ticket:
             _ensure_ticket_free(conn, t)
         fields["ticket"] = t
-    if not fields:
-        raise WorkstreamError("nothing to set: pass --name and/or --ticket")
-    links = db.list_repos(conn, ws.key)
-    if links:
-        warnings.append(
-            "branches already created keep their names: " + ", ".join(f"{r.repo}:{r.branch}" for r in links)
-        )
-    db.update_workstream(conn, ws.key, **fields)
+    if remove_external_id is not None:
+        holder = db.find_by_external_id(conn, remove_external_id)
+        if holder is not None and holder.key != ws.key:
+            raise WorkstreamError(f"external id {remove_external_id!r} is held by {holder.key}, not {ws.key}")
+    if external_id is not None:  # the last step that can fail, so a failure leaves everything as it was
+        try:
+            db.add_external_id(conn, ws.key, external_id)
+        except db.ExternalIdTaken as taken:
+            raise WorkstreamError(f"external id {external_id!r} is already held by {taken.key}") from taken
+    if remove_external_id is not None and not db.remove_external_id(conn, ws.key, remove_external_id):
+        notes.append(f"{ws.key} did not hold external id {remove_external_id!r}; nothing removed")
+    if clear_launch:
+        db.clear_launch(conn, ws.key)
+    if fields:
+        links = db.list_repos(conn, ws.key)
+        if links:
+            notes.append(
+                "branches already created keep their names: " + ", ".join(f"{r.repo}:{r.branch}" for r in links)
+            )
+        db.update_workstream(conn, ws.key, **fields)
     ws = db.get_workstream(conn, ws.key)
-    regenerate(conn, ws)
-    return ws, warnings
+    if (fields or clear_launch) and ws.status != db.ARCHIVED:  # unarchive regenerates the files of an archived one
+        regenerate(conn, ws)
+    return ws, notes
+
+
+def find_external(external_id: str) -> db.Workstream | None:
+    return db.find_by_external_id(_conn(), external_id)
+
+
+def describe_for_callers(ws: db.Workstream) -> dict:
+    """What `wm find --json` prints: the workstream's ids and stored launch settings with its key and folder."""
+    conn = _conn()
+    return {"key": ws.key, "archived": ws.status == db.ARCHIVED, "folder": ws.folder,
+            "external_ids": db.get_external_ids(conn, ws.key), "launch": db.get_launch(conn, ws.key).to_dict()}
+
+
+def find_branch(repo_query: str, branch: str) -> db.Workstream | None:
+    repo = repos.match(repo_query, repos.discover(get_config()))
+    return db.find_on_branch(_conn(), repo.name, branch)
 
 
 # ---------------------------------------------------------------------------- repos
@@ -519,9 +666,26 @@ def claude_command(ws: db.Workstream, *, resume: bool, initial_prompt: str | Non
     cmd += ["--allowedTools", ",".join(templates.allowed_tools(ws, cfg.memory_dir, extra))]
     # one memory for all workstreams (the default is per folder, so per workstream)
     cmd += ["--settings", json.dumps({"autoMemoryDirectory": str(cfg.memory_dir)})]
+    if mode := db.get_launch(_conn(), ws.key).permission_mode:
+        cmd += ["--permission-mode", mode]
     if initial_prompt:
         cmd.append(initial_prompt)
     return cmd
+
+
+RESERVED_ENV_PREFIX = "AGENTMGR_"  # wm's own settings: AGENTMGR_HOME in a session would point its hooks at another DB
+
+
+def parse_env(pairs: list[str]) -> dict[str, str]:
+    env: dict[str, str] = {}
+    for pair in pairs:
+        key, sep, value = pair.partition("=")
+        if not sep or not key:
+            raise WorkstreamError(f"--env {pair!r} must look like NAME=value")
+        if key == "PATH" or key.startswith(RESERVED_ENV_PREFIX):
+            raise WorkstreamError(f"--env {key} is set by wm and can't be overridden")
+        env[key] = value
+    return env
 
 
 def claude_missing() -> str | None:
@@ -550,7 +714,7 @@ def start_session(ws: db.Workstream, initial_prompt: str | None = None, resume: 
     tmux.prune_views()  # an app view whose session was killed by an older wm still runs the previous Claude
     tmux.new_session(
         ws.key, ws.path, claude_command(ws, resume=resume, initial_prompt=initial_prompt),
-        env={"AGENTMGR_WS": ws.key, "PATH": session_path()},
+        env={**db.get_launch(_conn(), ws.key).env, "AGENTMGR_WS": ws.key, "PATH": session_path()},
     )
 
 

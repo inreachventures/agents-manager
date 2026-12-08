@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 import time
@@ -85,6 +86,18 @@ CREATE TABLE IF NOT EXISTS seen (
     ws_key  TEXT PRIMARY KEY,
     seen_at REAL NOT NULL
 );
+-- Unattended-launch settings. A table of its own so an older wm, whose insert into workstreams lists every column,
+-- still works on a database this wm has used.
+CREATE TABLE IF NOT EXISTS ws_extra (
+    ws_key      TEXT PRIMARY KEY REFERENCES workstreams(key),
+    launch      TEXT
+);
+-- Callers' ids for a workstream's work (`wm new --external-id`), any number per workstream. The primary key is what
+-- keeps two workstreams from holding one id, also when two callers race. Listed in rowid order, the order added.
+CREATE TABLE IF NOT EXISTS external_ids (
+    external_id TEXT PRIMARY KEY,
+    ws_key      TEXT NOT NULL REFERENCES workstreams(key) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS counters (
     name  TEXT PRIMARY KEY,
     value INTEGER NOT NULL
@@ -128,6 +141,39 @@ class Workstream:
         if self.name:
             parts.append(self.name)
         return " ".join(parts)
+
+
+@dataclass
+class Launch:
+    permission_mode: str | None
+    env: dict[str, str]
+    deny_tools: list[str]
+
+    @classmethod
+    def empty(cls) -> Launch:
+        return cls(None, {}, [])
+
+    def to_json(self) -> str:
+        return json.dumps({"permission_mode": self.permission_mode, "env": self.env, "deny_tools": self.deny_tools})
+
+    def to_dict(self) -> dict | None:
+        """None when nothing is set, as for a workstream that never had launch settings."""
+        if self == Launch.empty():
+            return None
+        return {"permission_mode": self.permission_mode, "env": self.env, "deny_tools": self.deny_tools}
+
+    @classmethod
+    def from_json(cls, text: str | None) -> Launch:
+        if not text:
+            return cls.empty()
+        data = json.loads(text)
+        return cls(data.get("permission_mode"), dict(data.get("env") or {}), list(data.get("deny_tools") or []))
+
+
+class ExternalIdTaken(Exception):
+    def __init__(self, key: str):
+        super().__init__(f"external id already belongs to {key}")
+        self.key = key
 
 
 @dataclass
@@ -244,6 +290,74 @@ def find_by_folder(conn: sqlite3.Connection, path: str) -> Workstream | None:
         if path == folder or path.startswith(folder + "/"):
             return ws
     return None
+
+
+def get_external_ids(conn: sqlite3.Connection, key: str) -> list[str]:
+    rows = conn.execute("SELECT external_id FROM external_ids WHERE ws_key = ? ORDER BY rowid", (key,))
+    return [r["external_id"] for r in rows]
+
+
+def all_external_ids(conn: sqlite3.Connection) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    for r in conn.execute("SELECT ws_key, external_id FROM external_ids ORDER BY rowid"):
+        out.setdefault(r["ws_key"], []).append(r["external_id"])
+    return out
+
+
+def find_by_external_id(conn: sqlite3.Connection, external_id: str) -> Workstream | None:
+    """Archived workstreams included: an id stays taken after the workstream is archived."""
+    return _ws(conn.execute(
+        "SELECT w.* FROM workstreams w JOIN external_ids e ON e.ws_key = w.key WHERE e.external_id = ?",
+        (external_id,)).fetchone())
+
+
+def add_external_id(conn: sqlite3.Connection, key: str, external_id: str) -> None:
+    """Nothing to do if `key` already holds the id; ExternalIdTaken if another workstream does."""
+    try:
+        conn.execute("INSERT INTO external_ids (external_id, ws_key) VALUES (?, ?)", (external_id, key))
+    except sqlite3.IntegrityError as e:
+        row = conn.execute("SELECT ws_key FROM external_ids WHERE external_id = ?", (external_id,)).fetchone()
+        if row is None:
+            raise
+        if row["ws_key"] != key:
+            raise ExternalIdTaken(row["ws_key"]) from e
+
+
+def remove_external_id(conn: sqlite3.Connection, key: str, external_id: str) -> bool:
+    """Whether `key` held the id."""
+    return conn.execute("DELETE FROM external_ids WHERE ws_key = ? AND external_id = ?",
+                        (key, external_id)).rowcount > 0
+
+
+def get_launch(conn: sqlite3.Connection, key: str) -> Launch:
+    row = conn.execute("SELECT launch FROM ws_extra WHERE ws_key = ?", (key,)).fetchone()
+    return Launch.from_json(row["launch"] if row else None)
+
+
+def all_launches(conn: sqlite3.Connection) -> dict[str, Launch]:
+    rows = conn.execute("SELECT ws_key, launch FROM ws_extra WHERE launch IS NOT NULL")
+    return {r["ws_key"]: Launch.from_json(r["launch"]) for r in rows}
+
+
+def set_launch(conn: sqlite3.Connection, key: str, launch: Launch) -> None:
+    conn.execute("INSERT INTO ws_extra (ws_key, launch) VALUES (?, ?) "
+                 "ON CONFLICT(ws_key) DO UPDATE SET launch = excluded.launch", (key, launch.to_json()))
+
+
+def clear_launch(conn: sqlite3.Connection, key: str) -> None:
+    conn.execute("UPDATE ws_extra SET launch = NULL WHERE ws_key = ?", (key,))
+
+
+def delete_extra(conn: sqlite3.Connection, key: str) -> None:
+    conn.execute("DELETE FROM external_ids WHERE ws_key = ?", (key,))
+    conn.execute("DELETE FROM ws_extra WHERE ws_key = ?", (key,))
+
+
+def find_on_branch(conn: sqlite3.Connection, repo: str, branch: str) -> Workstream | None:
+    return _ws(conn.execute(
+        "SELECT w.* FROM workstreams w JOIN repos r ON r.ws_key = w.key "
+        "WHERE r.repo = ? AND r.branch = ? AND w.status != 'archived' ORDER BY w.created_at LIMIT 1",
+        (repo, branch)).fetchone())
 
 
 def list_workstreams(conn: sqlite3.Connection, include_archived: bool = False) -> list[Workstream]:

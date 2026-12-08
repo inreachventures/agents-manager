@@ -39,6 +39,8 @@ class Row:
     status_text: str
     intake: bool
     repos: list[RepoRow] = field(default_factory=list)
+    external_ids: list[str] = field(default_factory=list)
+    launch: db.Launch = field(default_factory=db.Launch.empty)
 
     @property
     def all_merged(self) -> bool:
@@ -58,6 +60,7 @@ class Row:
         return {
             "key": self.ws.key, "ticket": self.ws.ticket, "name": self.ws.name, "status": self.status,
             "status_text": self.status_text, "folder": self.ws.folder, "intake": self.intake,
+            "external_ids": self.external_ids, "launch": self.launch.to_dict(),
             "repos": [{"repo": r.link.repo, "branch": r.link.branch, "git": r.git, "pr": r.pr, "pr_url": r.pr_url,
                        "prs": [{"number": p.number, "state": p.state, "url": p.url} for p in r.prs]}
                       for r in self.repos],
@@ -225,13 +228,15 @@ def load(include_archived: bool = False, git_status: bool = True, git_max_age: f
     conn = db.connect()
     live = tmux.sessions()
     fetches = db.get_fetches(conn)
+    external_ids, launches = db.all_external_ids(conn), db.all_launches(conn)
     rows = []
     for ws in db.list_workstreams(conn, include_archived=include_archived):
         links = db.list_repos(conn, ws.key)
         prs, branch_prs = db.get_prs(conn, ws.key), db.get_branch_prs(conn, ws.key)
-        intake = not (ws.name and links and (ws.path / templates.TASK_FILE).exists())
+        intake = templates.is_intake(ws)
         status, text = _status(ws, ws.key in live, intake)
-        row = Row(ws, status, text, intake)
+        row = Row(ws, status, text, intake, external_ids=external_ids.get(ws.key, []),
+                  launch=launches.get(ws.key, db.Launch.empty()))
         max_age = max(git_max_age, STOPPED_GIT_MAX_AGE) if git_max_age and status == db.STOPPED else git_max_age
         for link in links:
             rp = gh.repo_prs(link, prs.get(link.repo), branch_prs.get(link.repo, []))
