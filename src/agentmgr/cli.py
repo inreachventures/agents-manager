@@ -73,6 +73,15 @@ def home() -> None:
 # ---------------------------------------------------------------------------- workstreams
 
 
+def _permission_mode(mode: str | None) -> str | None:
+    """Checked by the parser, so a bad mode is a usage error (exit 2) and nothing is created."""
+    from .workstream import PERMISSION_MODES
+
+    if mode is not None and mode not in PERMISSION_MODES:
+        raise typer.BadParameter(f"{mode!r} is not one of {', '.join(PERMISSION_MODES)}")
+    return mode
+
+
 @app.command()
 def new(
     ticket: Annotated[str | None, typer.Argument(help="Ticket id, e.g. PROJ-313 (optional)")] = None,
@@ -89,7 +98,9 @@ def new(
     task_file: Annotated[Path | None, typer.Option(
         "--task-file", help="Use this file as TASK.md, skipping intake (needs --name)")] = None,
     permission_mode: Annotated[str | None, typer.Option(
-        "--permission-mode", help="Claude permission mode for the session")] = None,
+        "--permission-mode", callback=_permission_mode,
+        help="Claude permission mode for the session: acceptEdits, auto, bypassPermissions, manual, dontAsk or plan",
+    )] = None,
     env: Annotated[list[str] | None, typer.Option(
         "--env", help="KEY=VALUE for the session's environment (repeatable)")] = None,
     deny_tool: Annotated[list[str] | None, typer.Option(
@@ -103,8 +114,11 @@ def new(
         _fail("--json needs --no-open")
     if adopt and not (name and repo):
         _fail("--adopt needs --name and at least one --repo")
-    if adopt and (external_id or task_file or permission_mode or env or deny_tool):
-        _fail("--adopt cannot be combined with --external-id, --task-file, --permission-mode, --env or --deny-tool")
+    if adopt and (external_id or task_file or permission_mode or env or deny_tool or json_):
+        _fail("--adopt cannot be combined with --external-id, --task-file, --permission-mode, --env, --deny-tool "
+              "or --json")
+    if adopt and any("@" in r for r in repo):
+        _fail("--adopt takes each repo's branch from its checkout; give --repo NAME without @BRANCH")
     launch_settings = None
     if permission_mode or env or deny_tool:
         launch_settings = svc.db.Launch(permission_mode, _run(svc.parse_env, env or []), deny_tool or [])
@@ -139,7 +153,7 @@ def _report_existing(e, as_json: bool) -> None:
         archived = ws.status == _service().db.ARCHIVED
         typer.echo(json.dumps({"key": ws.key, "created": False, "archived": archived, "folder": ws.folder}))
     else:
-        typer.echo(f"{ws.key} already exists: {e}")
+        typer.echo(f"nothing created: {e}")
 
 
 @app.command("set")
@@ -148,25 +162,35 @@ def set_cmd(
     name: Annotated[str | None, typer.Option("--name", "-n")] = None,
     ticket: Annotated[str | None, typer.Option("--ticket")] = None,
     external_id: Annotated[str | None, typer.Option(
-        "--external-id", help="Caller's id for this work, e.g. github:acme/web#12 (\"\" clears it)")] = None,
+        "--external-id", help="Add a caller's id for this work, e.g. github:acme/web#12")] = None,
+    remove_external_id: Annotated[str | None, typer.Option(
+        "--remove-external-id", help="Remove one of the workstream's external ids")] = None,
+    clear_launch: Annotated[bool, typer.Option(
+        "--clear-launch", help="Forget the stored permission mode, env and deny rules")] = False,
 ) -> None:
-    """Set a workstream's 3-word name, ticket id and/or external id."""
+    """Set a workstream's 3-word name and/or ticket id, add or remove an external id, or clear its launch settings."""
     svc = _service()
-    ws, warnings = _run(svc.set_, key, name=name, ticket=ticket, external_id=external_id)
+    ws, notes = _run(svc.set_, key, name=name, ticket=ticket, external_id=external_id,
+                     remove_external_id=remove_external_id, clear_launch=clear_launch)
     shown = [] if name is None and ticket is None else [f"name={ws.name!r}", f"ticket={ws.ticket or '-'}"]
-    if external_id is not None:
-        shown.append(f"external id={external_id or '-'}")
+    if external_id is not None or remove_external_id is not None:
+        ids = svc.db.get_external_ids(svc.db.connect(), ws.key)
+        shown.append(f"external ids={', '.join(ids) or '-'}")
+    if clear_launch:
+        shown.append("launch settings cleared")
     typer.echo(f"{ws.key}: {' '.join(shown)}")
-    for w in warnings:
-        typer.echo(f"note: {w}")
+    for n in notes:
+        typer.echo(f"note: {n}")
 
 
 @app.command()
 def find(
-    external_id: Annotated[str | None, typer.Option("--external-id", help="The id given to `wm new`/`wm set`")] = None,
+    external_id: Annotated[str | None, typer.Option(
+        "--external-id", help="One of the ids given to `wm new`/`wm set`")] = None,
     repo: Annotated[str | None, typer.Option("--repo", "-r", help="Repo name (with --branch)")] = None,
     branch: Annotated[str | None, typer.Option("--branch", "-b", help="Branch checked out in the repo")] = None,
-    json_: Annotated[bool, typer.Option("--json", help="Print key, archived, folder and external id as JSON")] = False,
+    json_: Annotated[bool, typer.Option(
+        "--json", help="Print key, archived, folder, external ids and launch settings as JSON")] = False,
 ) -> None:
     """Print the key of the workstream holding an external id, or working on a repo's branch.
     Exit 1 if none, 2 on an error."""
@@ -175,15 +199,12 @@ def find(
     svc = _service()
     try:
         ws = svc.find_external(external_id) if external_id else svc.find_branch(repo, branch)
+        found = svc.describe_for_callers(ws) if ws is not None and json_ else None
     except Exception as e:  # noqa: BLE001 - callers rely on exit 1 meaning only "nothing found"
         _fail(str(e) if isinstance(e, _expected_errors()) else f"{type(e).__name__}: {e}", code=2)
     if ws is None:
         raise typer.Exit(1)
-    if json_:
-        typer.echo(json.dumps({"key": ws.key, "archived": ws.status == svc.db.ARCHIVED, "folder": ws.folder,
-                               "external_id": svc.db.get_external_id(svc.db.connect(), ws.key)}))
-    else:
-        typer.echo(ws.key)
+    typer.echo(json.dumps(found) if json_ else ws.key)
 
 
 @app.command("add-repo")

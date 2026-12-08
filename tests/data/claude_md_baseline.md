@@ -12,7 +12,8 @@ a ticket id like PROJ-313 and the repos to work in. The user already selected th
    ticket, add `--ticket <ID>`. Lowercase, max 3 words, e.g. "dark mode toggle".
    If the task is about one GitHub issue or PR, or a Linear ticket, also run
    `wm set WS-1 --external-id <id>` with github:<owner>/<repo>#<number> (lower-case) or
-   linear:<KEY-N>; if it names several, use the one the work is mainly about.
+   linear:<KEY-N>; if it names several, use the one the work is mainly about. If it says another
+   workstream holds the id, tell the user that workstream already covers this and ask how to go on.
 2. Write `TASK.md` in this folder using the format below.
 3. Attach every repo: `wm add-repo WS-1 <repo>` (add `--branch <name>` only if the user asked to
    continue an existing branch). Repo names are fuzzy-matched; if the command lists candidates,
