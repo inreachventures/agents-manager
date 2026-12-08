@@ -128,7 +128,7 @@ def _report_existing(e, as_json: bool) -> None:
         archived = ws.status == _service().db.ARCHIVED
         typer.echo(json.dumps({"key": ws.key, "created": False, "archived": archived, "folder": ws.folder}))
     else:
-        typer.echo(f"{ws.key} already exists ({e.reason})")
+        typer.echo(f"{ws.key} already exists: {e}")
 
 
 @app.command("set")

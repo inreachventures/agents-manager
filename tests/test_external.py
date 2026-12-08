@@ -204,5 +204,25 @@ def test_cli_new_json(env):
     again = runner.invoke(cli.app, args)
     assert again.exit_code == 0, again.output
     second = json.loads(again.stdout)
-    assert second["created"] is False and second["key"] == first["key"]
+    assert second["created"] is False and second["key"] == first["key"] and second["archived"] is False
     assert runner.invoke(cli.app, ["new", "--name", "x y", "--json"]).exit_code == 1
+
+
+def test_repeat_call_for_a_held_id_needs_no_session_tools(env, monkeypatch):
+    from agentmgr import tmux
+
+    ws_mod.new(launch=False, name="held one", external_id="acme:x")
+    monkeypatch.setattr(tmux, "available", lambda: False)
+    with pytest.raises(ws_mod.AlreadyExists) as exists:
+        ws_mod.new(launch=True, name="held one", external_id="acme:x", repo_queries=["no-such-repo"])
+    assert exists.value.ws.key == "WS-1"
+
+
+def test_failed_create_after_extra_row_rolls_back(env):
+    with pytest.raises(ws_mod.WorkstreamError):
+        ws_mod.new(launch=False, name="bad branch", external_id="acme:z", launch_settings=db.Launch("auto", {}, []),
+                   repo_queries=["web@no-such-branch"])
+    conn = db.connect()
+    assert db.find_by_external_id(conn, "acme:z") is None
+    assert db.list_workstreams(conn) == []
+    assert not (env.workstreams / "WS-1").exists()

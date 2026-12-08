@@ -24,7 +24,7 @@ class AlreadyExists(WorkstreamError):
     """`new` found a workstream already holding the external id or the branch; `ws` is that workstream."""
 
     def __init__(self, reason: str, ws: db.Workstream):
-        super().__init__(f"{reason}: {ws.key}")
+        super().__init__(f"{reason} {ws.key}")
         self.reason = reason
         self.ws = ws
 
@@ -158,6 +158,7 @@ def new(ticket: str | None = None, name: str | None = None, repo_queries: list[s
         task: str | None = None, launch: bool = True, external_id: str | None = None,
         task_file: Path | None = None, launch_settings: db.Launch | None = None) -> db.Workstream:
     cfg = get_config()
+    conn = _conn()
     split_queries = [split_repo_query(q) for q in (repo_queries or [])]
     if external_id is not None and not 0 < len(external_id) <= MAX_EXTERNAL_ID:
         raise WorkstreamError(f"the external id must be 1 to {MAX_EXTERNAL_ID} characters")
@@ -167,9 +168,10 @@ def new(ticket: str | None = None, name: str | None = None, repo_queries: list[s
         raise WorkstreamError(f"task file {task_file} does not exist")
     if any(branch for _, branch in split_queries) and not name:
         raise WorkstreamError("a repo given as NAME@BRANCH needs --name")
+    if external_id and (holder := db.find_by_external_id(conn, external_id)):
+        raise AlreadyExists(f"external id {external_id!r} is held by", holder)
     if launch:
         _check_session_tools()  # before anything is made for a session that can't start
-    conn = _conn()
     cfg.workstreams_dir.mkdir(parents=True, exist_ok=True)
     ticket = naming.normalize_ticket(ticket) if ticket else None
     name = naming.normalize_name(name) if name else None
@@ -179,8 +181,6 @@ def new(ticket: str | None = None, name: str | None = None, repo_queries: list[s
     matched = [repos.match(q, available) for q, _ in split_queries]
     branches = [branch for _, branch in split_queries]
 
-    if external_id and (holder := db.find_by_external_id(conn, external_id)):
-        raise AlreadyExists(f"external id {external_id!r} is held by", holder)
     for repo, branch in zip(matched, branches, strict=True):
         if branch and (holder := db.find_on_branch(conn, repo.name, branch)):
             raise AlreadyExists(f"{repo.name} branch {branch} is already worked on by", holder)
@@ -212,7 +212,10 @@ def new(ticket: str | None = None, name: str | None = None, repo_queries: list[s
                 db.set_external_id(conn, key, external_id)
             except db.ExternalIdTaken as taken:
                 holder = db.get_workstream(conn, taken.key)
-                _rollback_new(conn, ws)
+                if holder is None:
+                    raise WorkstreamError(
+                        f"external id {external_id!r} was taken by another workstream that no longer exists; retry"
+                    ) from taken
                 raise AlreadyExists(f"external id {external_id!r} is held by", holder) from taken
         if launch_settings:
             db.set_launch(conn, key, launch_settings)
