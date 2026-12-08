@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import sys
 import time
+from pathlib import Path
 from typing import Annotated
 
 import typer
@@ -36,10 +37,12 @@ def _run(fn, *args, **kwargs):
     from .naming import NamingError
     from .repos import RepoMatchError
     from .tmux import TmuxError
-    from .workstream import WorkstreamError
+    from .workstream import AlreadyExists, WorkstreamError
 
     try:
         return fn(*args, **kwargs)
+    except AlreadyExists:
+        raise
     except (WorkstreamError, NamingError, RepoMatchError, GitError, TmuxError) as e:
         _fail(str(e))
 
@@ -74,11 +77,29 @@ def new(
     adopt: Annotated[bool, typer.Option(
         "--adopt", help="Adopt the in-progress work of each --repo from its normal checkout (needs --name)")] = False,
     yes: Annotated[bool, typer.Option("--yes", "-y", help="With --adopt: don't ask for confirmation")] = False,
+    external_id: Annotated[str | None, typer.Option(
+        "--external-id", help="Caller's id for this work; a second `new` with the same id returns the first")] = None,
+    task_file: Annotated[Path | None, typer.Option(
+        "--task-file", help="Use this file as TASK.md, skipping intake (needs --name)")] = None,
+    permission_mode: Annotated[str | None, typer.Option(
+        "--permission-mode", help="Claude permission mode for the session")] = None,
+    env: Annotated[list[str] | None, typer.Option(
+        "--env", help="KEY=VALUE for the session's environment (repeatable)")] = None,
+    deny_tool: Annotated[list[str] | None, typer.Option(
+        "--deny-tool", help="Permission rule to deny (repeatable)")] = None,
+    json_: Annotated[bool, typer.Option("--json", help="Print the result as JSON (needs --no-open)")] = False,
 ) -> None:
     """Create a workstream. With no arguments you land in Claude and describe the task (voice or text)."""
     svc = _service()
+    if json_ and open_:
+        _fail("--json needs --no-open")
     if adopt and not (name and repo):
         _fail("--adopt needs --name and at least one --repo")
+    if adopt and (external_id or task_file):
+        _fail("--adopt cannot be combined with --external-id or --task-file")
+    launch_settings = None
+    if permission_mode or env or deny_tool:
+        launch_settings = svc.db.Launch(permission_mode, _run(svc.parse_env, env or []), deny_tool or [])
     if adopt:
         ws = _run(svc.new, ticket=ticket, name=name, task=task, launch=False)
         typer.echo(f"created {ws.key} in {ws.folder}")
@@ -87,10 +108,27 @@ def new(
         if launch:
             _run(svc.start_session, svc.db.get_workstream(svc.db.connect(), ws.key), initial_prompt=task)
     else:
-        ws = _run(svc.new, ticket=ticket, name=name, repo_queries=repo, task=task, launch=launch)
-        typer.echo(f"created {ws.key} in {ws.folder}")
+        try:
+            ws = _run(svc.new, ticket=ticket, name=name, repo_queries=repo, task=task, launch=launch,
+                      external_id=external_id, task_file=task_file, launch_settings=launch_settings)
+        except svc.AlreadyExists as e:
+            _report_existing(e, json_)
+            return
+        if json_:
+            typer.echo(json.dumps({"key": ws.key, "created": True, "archived": False, "folder": ws.folder}))
+        else:
+            typer.echo(f"created {ws.key} in {ws.folder}")
     if launch and open_:
         svc.open_(ws.key)
+
+
+def _report_existing(e, as_json: bool) -> None:
+    ws = e.ws
+    if as_json:
+        archived = ws.status == _service().db.ARCHIVED
+        typer.echo(json.dumps({"key": ws.key, "created": False, "archived": archived, "folder": ws.folder}))
+    else:
+        typer.echo(f"{ws.key} already exists ({e.reason})")
 
 
 @app.command("set")

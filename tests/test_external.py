@@ -1,9 +1,12 @@
+import json
 import time
 
 import pytest
 
 from agentmgr import db
 from agentmgr import workstream as ws_mod
+
+from .conftest import sh
 
 EXTERNAL_ID = "acme:alarm:a@2026-12-07T14:31Z"
 
@@ -98,3 +101,108 @@ def test_env_cannot_override_wm_variables():
         with pytest.raises(ws_mod.WorkstreamError):
             ws_mod.parse_env(bad)
     assert ws_mod.parse_env(["A=b=c"]) == {"A": "b=c"}
+
+
+def test_new_with_external_id_returns_the_existing_one(env, monkeypatch):
+    monkeypatch.setattr("agentmgr.gh.available", lambda: False)
+    first = ws_mod.new(launch=False, name="queue stuck", external_id="acme:x")
+    with pytest.raises(ws_mod.AlreadyExists) as exists:
+        ws_mod.new(launch=False, name="other thing", external_id="acme:x")
+    assert exists.value.ws.key == first.key == "WS-1"
+    assert not (env.workstreams / "WS-2").exists()
+    ws_mod.archive(first.key)
+    with pytest.raises(ws_mod.AlreadyExists) as exists:
+        ws_mod.new(launch=False, name="other thing", external_id="acme:x")
+    assert exists.value.ws.key == "WS-1"
+    assert exists.value.ws.status == db.ARCHIVED
+
+
+def test_external_id_race_rolls_back(env, monkeypatch):
+    ws_mod.new(launch=False, name="first one", external_id="acme:x")
+    monkeypatch.setattr(db, "find_by_external_id", lambda conn, external_id: None)
+    with pytest.raises(ws_mod.AlreadyExists) as exists:
+        ws_mod.new(launch=False, name="late one", external_id="acme:x", repo_queries=["web"])
+    assert exists.value.ws.key == "WS-1"
+    assert [w.key for w in db.list_workstreams(db.connect())] == ["WS-1"]
+    assert not (env.workstreams / "WS-2").exists()
+    assert "ws-2-late-one" not in sh(env.code / "acme-web", "git", "branch", "--list", "ws-2-late-one")
+
+
+def test_external_id_is_validated(env):
+    with pytest.raises(ws_mod.WorkstreamError):
+        ws_mod.new(launch=False, name="a b", external_id="")
+    with pytest.raises(ws_mod.WorkstreamError):
+        ws_mod.new(launch=False, name="a b", external_id="x" * 201)
+
+
+def push_foreign_branch(env):
+    sh(env.code / "acme-web", "git", "push", "-q", "origin", "HEAD:refs/heads/fix-retry")
+
+
+def test_repo_at_branch_continues_a_foreign_branch(env):
+    push_foreign_branch(env)
+    ws = ws_mod.new(launch=False, name="retry fix", repo_queries=["web@fix-retry"])
+    [link] = db.list_repos(db.connect(), ws.key)
+    assert link.branch == "fix-retry"
+    assert link.created_branch is False
+
+
+def test_repo_at_branch_already_worked_on(env):
+    push_foreign_branch(env)
+    first = ws_mod.new(launch=False, name="retry fix", repo_queries=["web@fix-retry"])
+    with pytest.raises(ws_mod.AlreadyExists) as exists:
+        ws_mod.new(launch=False, name="again", repo_queries=["web@fix-retry"])
+    assert exists.value.ws.key == first.key
+    assert not (env.workstreams / "WS-2").exists()
+
+
+def test_repo_at_branch_needs_a_name(env):
+    with pytest.raises(ws_mod.WorkstreamError):
+        ws_mod.new(launch=False, repo_queries=["web@fix-retry"])
+
+
+def test_task_file_skips_intake(env, tmp_path):
+    brief = tmp_path / "brief.md"
+    brief.write_text("## Goal\nFix it\n")
+    ws = ws_mod.new(launch=False, name="primed task", task_file=brief)
+    assert (ws.path / "TASK.md").read_text() == "---\nkey: WS-1\nticket: \nname: primed task\n---\n## Goal\nFix it\n"
+    claude_md = (ws.path / "CLAUDE.md").read_text()
+    assert "@TASK.md" in claude_md
+    assert "## Intake" not in claude_md
+    framed = tmp_path / "framed.md"
+    framed.write_text("---\nkey: X\n---\nbody\n")
+    two = ws_mod.new(launch=False, name="second task", task_file=framed)
+    assert (two.path / "TASK.md").read_bytes() == framed.read_bytes()
+
+
+def test_task_file_needs_name(env, tmp_path):
+    brief = tmp_path / "brief.md"
+    brief.write_text("## Goal\n")
+    with pytest.raises(ws_mod.WorkstreamError):
+        ws_mod.new(launch=False, task_file=brief)
+    with pytest.raises(ws_mod.WorkstreamError):
+        ws_mod.new(launch=False, name="a b", task_file=tmp_path / "missing.md")
+
+
+def test_launch_settings_are_stored(env):
+    launch = db.Launch("auto", {"AWS_PROFILE": "bot"}, ["Bash(rm *)"])
+    ws = ws_mod.new(launch=False, name="with launch", launch_settings=launch)
+    assert db.get_launch(db.connect(), ws.key) == launch
+
+
+def test_cli_new_json(env):
+    from typer.testing import CliRunner
+
+    from agentmgr import cli
+
+    args = ["new", "--name", "cli made", "--external-id", "acme:y", "--no-launch", "--no-open", "--json"]
+    runner = CliRunner()
+    made = runner.invoke(cli.app, args)
+    assert made.exit_code == 0, made.output
+    first = json.loads(made.stdout)
+    assert first["created"] is True and first["archived"] is False
+    again = runner.invoke(cli.app, args)
+    assert again.exit_code == 0, again.output
+    second = json.loads(again.stdout)
+    assert second["created"] is False and second["key"] == first["key"]
+    assert runner.invoke(cli.app, ["new", "--name", "x y", "--json"]).exit_code == 1

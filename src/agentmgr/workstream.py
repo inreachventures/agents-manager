@@ -20,6 +20,15 @@ class WorkstreamError(RuntimeError):
     pass
 
 
+class AlreadyExists(WorkstreamError):
+    """`new` found a workstream already holding the external id or the branch; `ws` is that workstream."""
+
+    def __init__(self, reason: str, ws: db.Workstream):
+        super().__init__(f"{reason}: {ws.key}")
+        self.reason = reason
+        self.ws = ws
+
+
 class BranchOnOrigin(WorkstreamError):
     """add_repo's generated branch name is already on origin and may not be this workstream's."""
 
@@ -131,9 +140,33 @@ def is_intake(ws: db.Workstream, repo_count: int) -> bool:
 # ---------------------------------------------------------------------------- new
 
 
+MAX_EXTERNAL_ID = 200
+
+
+def split_repo_query(query: str) -> tuple[str, str | None]:
+    repo_query, at, branch = query.partition("@")
+    return repo_query, (branch or None) if at else None
+
+
+def _task_file_text(text: str, key: str, ticket: str | None, name: str | None) -> str:
+    if text.startswith("---\n"):
+        return text
+    return f"---\nkey: {key}\nticket: {ticket or ''}\nname: {name}\n---\n{text}"
+
+
 def new(ticket: str | None = None, name: str | None = None, repo_queries: list[str] | None = None,
-        task: str | None = None, launch: bool = True) -> db.Workstream:
+        task: str | None = None, launch: bool = True, external_id: str | None = None,
+        task_file: Path | None = None, launch_settings: db.Launch | None = None) -> db.Workstream:
     cfg = get_config()
+    split_queries = [split_repo_query(q) for q in (repo_queries or [])]
+    if external_id is not None and not 0 < len(external_id) <= MAX_EXTERNAL_ID:
+        raise WorkstreamError(f"the external id must be 1 to {MAX_EXTERNAL_ID} characters")
+    if task_file and not name:
+        raise WorkstreamError("--task-file needs --name")
+    if task_file and not task_file.is_file():
+        raise WorkstreamError(f"task file {task_file} does not exist")
+    if any(branch for _, branch in split_queries) and not name:
+        raise WorkstreamError("a repo given as NAME@BRANCH needs --name")
     if launch:
         _check_session_tools()  # before anything is made for a session that can't start
     conn = _conn()
@@ -143,7 +176,14 @@ def new(ticket: str | None = None, name: str | None = None, repo_queries: list[s
 
     # validate repos up front so a typo fails before anything is created
     available = repos.discover(cfg)
-    matched = [repos.match(q, available) for q in (repo_queries or [])]
+    matched = [repos.match(q, available) for q, _ in split_queries]
+    branches = [branch for _, branch in split_queries]
+
+    if external_id and (holder := db.find_by_external_id(conn, external_id)):
+        raise AlreadyExists(f"external id {external_id!r} is held by", holder)
+    for repo, branch in zip(matched, branches, strict=True):
+        if branch and (holder := db.find_on_branch(conn, repo.name, branch)):
+            raise AlreadyExists(f"{repo.name} branch {branch} is already worked on by", holder)
 
     if ticket:
         _ensure_ticket_free(conn, ticket)
@@ -167,11 +207,23 @@ def new(ticket: str | None = None, name: str | None = None, repo_queries: list[s
     folder.mkdir(parents=True)
     try:
         db.insert_workstream(conn, ws)
+        if external_id:
+            try:
+                db.set_external_id(conn, key, external_id)
+            except db.ExternalIdTaken as taken:
+                holder = db.get_workstream(conn, taken.key)
+                _rollback_new(conn, ws)
+                raise AlreadyExists(f"external id {external_id!r} is held by", holder) from taken
+        if launch_settings:
+            db.set_launch(conn, key, launch_settings)
+        if task_file:
+            (folder / templates.TASK_FILE).write_text(_task_file_text(task_file.read_text(), key, ticket, name))
         pending = [r.name for r in matched]
         if name:
-            for r in matched:
+            for r, branch in zip(matched, branches, strict=True):
                 try:
-                    add_repo(key, r.name, conn=conn, regenerate_files=False)
+                    add_repo(key, r.name, branch=branch, allow_foreign_branch=bool(branch), conn=conn,
+                             regenerate_files=False)
                 except BranchOnOrigin as e:
                     branch = naming.branch_name(key, ticket, name)
                     raise WorkstreamError(
@@ -200,6 +252,7 @@ def _rollback_new(conn, ws: db.Workstream) -> None:
     for link in db.list_repos(conn, ws.key):
         _remove_worktree(link, force=True, delete_branch=link.created_branch)
     conn.execute("DELETE FROM repos WHERE ws_key = ?", (ws.key,))
+    db.delete_extra(conn, ws.key)
     conn.execute("DELETE FROM workstreams WHERE key = ?", (ws.key,))
     tmux.kill_session(ws.key)
     cfg = get_config()
