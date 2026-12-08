@@ -97,7 +97,7 @@ def test_no_launch_row_means_no_permission_mode(env):
 
 
 def test_env_cannot_override_wm_variables():
-    for bad in (["PATH=/x"], ["AGENTMGR_WS=X"], ["NOEQUALS"], ["=v"]):
+    for bad in (["PATH=/x"], ["AGENTMGR_WS=X"], ["AGENTMGR_HOME=/tmp/x"], ["AGENTMGR_ANY=1"], ["NOEQUALS"], ["=v"]):
         with pytest.raises(ws_mod.WorkstreamError):
             ws_mod.parse_env(bad)
     assert ws_mod.parse_env(["A=b=c"]) == {"A": "b=c"}
@@ -263,9 +263,15 @@ def test_find_cli(env):
     assert by_branch.exit_code == 0 and by_branch.stdout == "WS-1\n"
     missing = runner.invoke(cli.app, ["find", "--external-id", "github:acme/web#99"])
     assert missing.exit_code == 1 and missing.stdout == ""
-    assert runner.invoke(cli.app, ["find"]).exit_code == 1
-    assert runner.invoke(cli.app, ["find", "--external-id", "x", "--repo", "web", "--branch", branch]).exit_code == 1
-    assert runner.invoke(cli.app, ["find", "--repo", "web"]).exit_code == 1
+    assert missing.stderr == ""
+    by_branch_missing = runner.invoke(cli.app, ["find", "--repo", "web", "--branch", "no-such-branch"])
+    assert by_branch_missing.exit_code == 1 and by_branch_missing.stdout == "" and by_branch_missing.stderr == ""
+    assert runner.invoke(cli.app, ["find"]).exit_code == 2
+    assert runner.invoke(cli.app, ["find", "--external-id", "x", "--repo", "web", "--branch", branch]).exit_code == 2
+    assert runner.invoke(cli.app, ["find", "--repo", "web"]).exit_code == 2
+    unknown_repo = runner.invoke(cli.app, ["find", "--repo", "no-such-repo", "--branch", branch])
+    assert unknown_repo.exit_code == 2 and "error" in unknown_repo.stderr
+    assert runner.invoke(cli.app, ["find", "--no-such-option"]).exit_code == 2
 
 
 def test_set_cli_external_id(env):
@@ -304,3 +310,153 @@ def test_intake_mentions_external_id(env):
     text = (ws.path / "CLAUDE.md").read_text()
     assert f"wm set {ws.key} --external-id" in text
     assert "github:<owner>/<repo>#<number>" in text
+
+
+def test_set_external_id_frees_an_archived_workstream(env):
+    first = ws_mod.new(launch=False, name="queue stuck", external_id="acme:x")
+    ws_mod.archive(first.key)
+    ws, warnings = ws_mod.set_(first.key.lower(), external_id="")
+    assert ws.key == first.key and warnings == []
+    assert db.get_external_id(db.connect(), first.key) is None
+    second = ws_mod.new(launch=False, name="queue stuck again", external_id="acme:x")
+    assert second.key != first.key
+    assert db.find_by_external_id(db.connect(), "acme:x").key == second.key
+    with pytest.raises(ws_mod.WorkstreamError, match="no workstream"):
+        ws_mod.set_("WS-99", external_id="")
+    with pytest.raises(ws_mod.WorkstreamError, match="archived"):
+        ws_mod.set_(first.key, name="new name", external_id="acme:y")
+
+
+def _capture_sessions(monkeypatch):
+    from agentmgr import claudetrust, tmux
+
+    started = []
+    monkeypatch.setattr(ws_mod, "_check_session_tools", lambda: None)
+    monkeypatch.setattr(tmux, "has_session", lambda _name: False)
+    monkeypatch.setattr(claudetrust, "ensure_trusted", lambda *a, **k: None)
+    monkeypatch.setattr(tmux, "prune_views", lambda: None)
+    monkeypatch.setattr(tmux, "new_session", lambda name, cwd, command, env=None: started.append(command))
+    return started
+
+
+def test_task_file_without_task_starts_work(env, tmp_path, monkeypatch):
+    started = _capture_sessions(monkeypatch)
+    brief = tmp_path / "brief.md"
+    brief.write_text("## Goal\nFix it\n")
+    ws_mod.new(name="primed task", task_file=brief)
+    assert started[-1][-1] == "TASK.md is written. Start on it now."
+    ws_mod.new(name="told what next", task_file=brief, task="Look at the logs first.")
+    assert started[-1][-1] == "Look at the logs first."
+    ws_mod.new(name="plain one")
+    assert "TASK.md is written. Start on it now." not in started[-1]
+
+
+def test_branch_match_claims_the_callers_id(env):
+    push_foreign_branch(env)
+    holder = ws_mod.new(launch=False, name="retry fix", repo_queries=["web@fix-retry"])
+    with pytest.raises(ws_mod.AlreadyExists) as exists:
+        ws_mod.new(launch=False, name="again", repo_queries=["web@fix-retry"], external_id="acme:retry")
+    assert exists.value.ws.key == holder.key
+    assert db.get_external_id(db.connect(), holder.key) == "acme:retry"
+    with pytest.raises(ws_mod.AlreadyExists) as exists:
+        ws_mod.new(launch=False, name="again", repo_queries=["web@fix-retry"], external_id="acme:retry")
+    assert exists.value.ws.key == holder.key
+
+
+def test_branch_match_keeps_the_holders_own_id(env):
+    push_foreign_branch(env)
+    holder = ws_mod.new(launch=False, name="retry fix", repo_queries=["web@fix-retry"], external_id="acme:first")
+    with pytest.raises(ws_mod.AlreadyExists) as exists:
+        ws_mod.new(launch=False, name="again", repo_queries=["web@fix-retry"], external_id="acme:second")
+    assert exists.value.ws.key == holder.key
+    conn = db.connect()
+    assert db.get_external_id(conn, holder.key) == "acme:first"
+    assert db.find_by_external_id(conn, "acme:second") is None
+
+
+def test_branch_match_ignores_a_race_for_the_id(env, monkeypatch):
+    push_foreign_branch(env)
+    holder = ws_mod.new(launch=False, name="retry fix", repo_queries=["web@fix-retry"])
+    other = ws_mod.new(launch=False, name="other work", external_id="acme:raced")
+    monkeypatch.setattr(db, "find_by_external_id", lambda conn, external_id: None)
+    with pytest.raises(ws_mod.AlreadyExists) as exists:
+        ws_mod.new(launch=False, name="again", repo_queries=["web@fix-retry"], external_id="acme:raced")
+    assert exists.value.ws.key == holder.key
+    conn = db.connect()
+    assert db.get_external_id(conn, holder.key) is None
+    assert db.get_external_id(conn, other.key) == "acme:raced"
+
+
+def test_empty_branch_after_at_is_an_error(env):
+    with pytest.raises(ws_mod.WorkstreamError, match="no branch"):
+        ws_mod.split_repo_query("web@")
+    assert ws_mod.split_repo_query("web") == ("web", None)
+    assert ws_mod.split_repo_query("web@fix") == ("web", "fix")
+    with pytest.raises(ws_mod.WorkstreamError):
+        ws_mod.new(launch=False, name="a b", repo_queries=["web@"])
+    assert db.list_workstreams(db.connect()) == []
+
+
+def test_adopt_rejects_launch_flags(env):
+    from typer.testing import CliRunner
+
+    from agentmgr import cli
+
+    for extra in (["--deny-tool", "Bash(rm *)"], ["--env", "A=b"], ["--permission-mode", "auto"]):
+        result = CliRunner().invoke(cli.app, ["new", "--name", "a b", "--repo", "web", "--adopt", "--yes", *extra])
+        assert result.exit_code == 1 and "--adopt cannot be combined" in result.stderr
+    assert db.list_workstreams(db.connect()) == []
+
+
+def test_json_without_launch_needs_no_no_open(env):
+    from typer.testing import CliRunner
+
+    from agentmgr import cli
+
+    result = CliRunner().invoke(cli.app, ["new", "--name", "quiet one", "--no-launch", "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["created"] is True
+
+
+def test_plugin_output_does_not_corrupt_json(env, monkeypatch):
+    from typer.testing import CliRunner
+
+    from agentmgr import cli, plugins
+
+    real_parts = plugins.claude_md_parts
+
+    def noisy_parts(ws, links):
+        print("plugin chatter")
+        return real_parts(ws, links)
+
+    monkeypatch.setattr(plugins, "claude_md_parts", noisy_parts)
+    result = CliRunner().invoke(cli.app, ["new", "--name", "noisy one", "--no-launch", "--no-open", "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["key"] == "WS-1"
+    assert "plugin chatter" in result.stderr
+    prose = CliRunner().invoke(cli.app, ["new", "--name", "noisy two", "--no-launch"])
+    assert "plugin chatter" in prose.stdout
+
+
+def test_set_cli_echoes_name_and_external_id(env):
+    from typer.testing import CliRunner
+
+    from agentmgr import cli
+
+    ws_mod.new(launch=False, name="one thing")
+    result = CliRunner().invoke(cli.app, ["set", "WS-1", "--name", "two thing", "--external-id", "linear:ACME-4"])
+    assert result.exit_code == 0, result.output
+    assert "name='two thing'" in result.stdout and "external id=linear:ACME-4" in result.stdout
+
+
+def test_find_exits_2_on_an_unexpected_error(env, monkeypatch):
+    from typer.testing import CliRunner
+
+    from agentmgr import cli
+
+    def broken(_external_id):
+        raise OSError("database is locked")
+
+    monkeypatch.setattr(ws_mod, "find_external", broken)
+    result = CliRunner().invoke(cli.app, ["find", "--external-id", "acme:x"])
+    assert result.exit_code == 2 and "database is locked" in result.stderr

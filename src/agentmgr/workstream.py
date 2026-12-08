@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shlex
@@ -146,7 +147,12 @@ def _check_external_id(external_id: str) -> None:
 
 def split_repo_query(query: str) -> tuple[str, str | None]:
     repo_query, at, branch = query.partition("@")
-    return repo_query, (branch or None) if at else None
+    if at and not branch:
+        raise WorkstreamError(f"{query!r} has no branch after '@'")
+    return repo_query, branch or None
+
+
+TASK_FILE_PROMPT = f"{templates.TASK_FILE} is written. Start on it now."
 
 
 def _task_file_text(text: str, key: str, ticket: str | None, name: str | None) -> str:
@@ -184,6 +190,9 @@ def new(ticket: str | None = None, name: str | None = None, repo_queries: list[s
 
     for repo, branch in zip(matched, branches, strict=True):
         if branch and (holder := db.find_on_branch(conn, repo.name, branch)):
+            if external_id and db.get_external_id(conn, holder.key) is None:
+                with contextlib.suppress(db.ExternalIdTaken):
+                    db.set_external_id(conn, holder.key, external_id)
             raise AlreadyExists(f"{repo.name} branch {branch} is already worked on by", holder)
 
     if ticket:
@@ -238,7 +247,7 @@ def new(ticket: str | None = None, name: str | None = None, repo_queries: list[s
             pending = []
         regenerate(conn, ws, cfg, pending_repos=pending)
         if launch:
-            start_session(ws, initial_prompt=task)
+            start_session(ws, initial_prompt=task or (TASK_FILE_PROMPT if task_file else None))
     except BaseException:
         _rollback_new(conn, ws)
         raise
@@ -303,6 +312,8 @@ def set_(key: str, name: str | None = None, ticket: str | None = None,
          external_id: str | None = None) -> tuple[db.Workstream, list[str]]:
     """Set name, ticket and/or external id (`""` clears it). Returns (workstream, warnings)."""
     conn = _conn()
+    if name is None and ticket is None and external_id is not None:
+        return _set_external_id_only(conn, key, external_id), []
     ws = require(conn, key)
     fields: dict = {}
     warnings: list[str] = []
@@ -313,17 +324,10 @@ def set_(key: str, name: str | None = None, ticket: str | None = None,
         if t != ws.ticket:
             _ensure_ticket_free(conn, t)
         fields["ticket"] = t
-    if not fields and external_id is None:
-        raise WorkstreamError("nothing to set: pass --name, --ticket and/or --external-id")
-    if external_id:
-        _check_external_id(external_id)
-    if external_id is not None:
-        try:
-            db.set_external_id(conn, ws.key, external_id or None)
-        except db.ExternalIdTaken as taken:
-            raise WorkstreamError(f"external id {external_id!r} is already held by {taken.key}") from taken
     if not fields:
-        return ws, warnings
+        raise WorkstreamError("nothing to set: pass --name, --ticket and/or --external-id")
+    if external_id is not None:
+        _store_external_id(conn, ws.key, external_id)
     links = db.list_repos(conn, ws.key)
     if links:
         warnings.append(
@@ -333,6 +337,24 @@ def set_(key: str, name: str | None = None, ticket: str | None = None,
     ws = db.get_workstream(conn, ws.key)
     regenerate(conn, ws)
     return ws, warnings
+
+
+def _set_external_id_only(conn, key: str, external_id: str) -> db.Workstream:
+    """Archived workstreams too: the ids that need freeing are the ones archived workstreams still hold."""
+    ws = db.get_workstream(conn, key.upper()) or db.get_workstream(conn, key)
+    if not ws:
+        raise WorkstreamError(f"no workstream {key!r}")
+    _store_external_id(conn, ws.key, external_id)
+    return ws
+
+
+def _store_external_id(conn, key: str, external_id: str) -> None:
+    if external_id:
+        _check_external_id(external_id)
+    try:
+        db.set_external_id(conn, key, external_id or None)
+    except db.ExternalIdTaken as taken:
+        raise WorkstreamError(f"external id {external_id!r} is already held by {taken.key}") from taken
 
 
 def find_external(external_id: str) -> db.Workstream | None:
@@ -603,7 +625,7 @@ def claude_command(ws: db.Workstream, *, resume: bool, initial_prompt: str | Non
     return cmd
 
 
-RESERVED_ENV = ("PATH", "AGENTMGR_WS")
+RESERVED_ENV_PREFIX = "AGENTMGR_"  # wm's own settings: AGENTMGR_HOME in a session would point its hooks at another DB
 
 
 def parse_env(pairs: list[str]) -> dict[str, str]:
@@ -612,7 +634,7 @@ def parse_env(pairs: list[str]) -> dict[str, str]:
         key, sep, value = pair.partition("=")
         if not sep or not key:
             raise WorkstreamError(f"--env {pair!r} must look like NAME=value")
-        if key in RESERVED_ENV:
+        if key == "PATH" or key.startswith(RESERVED_ENV_PREFIX):
             raise WorkstreamError(f"--env {key} is set by wm and can't be overridden")
         env[key] = value
     return env

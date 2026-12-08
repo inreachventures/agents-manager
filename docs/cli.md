@@ -92,12 +92,12 @@ workstream later. To free an id, run `wm set KEY --external-id ""` on the workst
 | Option | Behaviour |
 |---|---|
 | `--external-id ID` | If a workstream (active or archived) already holds `ID`, nothing is created, the existing one is reported and the exit code is 0. Otherwise the workstream is created and `ID` is stored. |
-| `--repo NAME@BRANCH` | Attach `NAME` on the existing branch `BRANCH`, as `wm add-repo --branch` does. If an active workstream is already on that repo and branch, nothing is created and that workstream is reported. Plain `--repo NAME` is unchanged. |
-| `--task-file PATH` | Copy the file to the new workstream's `TASK.md` before `CLAUDE.md` is generated, so the session skips intake. Needs `--name`. |
+| `--repo NAME@BRANCH` | Attach `NAME` on the existing branch `BRANCH`, as `wm add-repo --branch` does. If an active workstream is already on that repo and branch, nothing is created and that workstream is reported; with `--external-id`, it also takes the id if it has none. Plain `--repo NAME` is unchanged. |
+| `--task-file PATH` | Copy the file to the new workstream's `TASK.md` before `CLAUDE.md` is generated, so the session skips intake. Needs `--name`. Without `--task`, the session's first prompt is `TASK.md is written. Start on it now.`, so it starts on the task at once. |
 | `--permission-mode MODE` | Passed to `claude --permission-mode`. Stored with the workstream and used again by `resume` and `unarchive`. |
 | `--env KEY=VALUE` (repeatable) | Added to the session's environment and applied again on `resume`. Values are stored in plain text in `wm`'s database, so do not put secrets in them. |
 | `--deny-tool RULE` (repeatable) | Added to the workstream's `.claude/settings.json` deny rules. Deny rules hold in every permission mode. |
-| `--json` | Print `{"key", "created", "archived", "folder"}` instead of prose. Needs `--no-open`, so a script cannot hang on `open`. |
+| `--json` | Print `{"key", "created", "archived", "folder"}` instead of prose. Anything else printed while the workstream is made goes to stderr. Needs `--no-open` when a session starts, so a script cannot hang on `open`. |
 
 ```bash
 wm new --name "queue stuck" --repo acme-web --repo acme-api@fix-retry \
@@ -108,6 +108,15 @@ wm new --name "queue stuck" --repo acme-web --repo acme-api@fix-retry \
 
 The session is started with the caller's environment, so the caller's `PATH` must reach `tmux` and
 `claude`. A scheduled job often has a shorter `PATH` than a terminal does.
+
+Run `wm` with a clean environment: drop the caller's own session variables and pass what the
+session needs with `--env`. The tmux server copies the environment of the command that starts it,
+and every session after that starts from that copy. So when a script's `wm new` is the first `wm`
+command after a reboot, every later session inherits the script's environment, including the ones
+the user opens from the dashboard or the app.
+
+`--adopt` cannot be combined with `--external-id`, `--task-file`, `--permission-mode`, `--env` or
+`--deny-tool`.
 
 ### `wm find`
 
@@ -123,12 +132,16 @@ like in `wm add-repo`. Archived workstreams are found by id but not by branch.
 ### `wm set --external-id`
 
 `wm set KEY --external-id ID` claims an id for an existing workstream, for example one a person
-started by hand. `--external-id ""` clears it. `wm ls --json` shows each workstream's `external_id`.
+started by hand. `--external-id ""` clears it. Given on its own, `--external-id` also works on an
+archived workstream. `wm ls --json` shows each workstream's `external_id`.
 
 ### Exit codes
 
-| Command | 0 | 1 |
-|---|---|---|
-| `wm new` | created, or an existing workstream was reported | invalid options or a failure |
-| `wm find` | found | nothing found (no output), or invalid options |
-| `wm set` | set | the id is held by another workstream, or invalid input |
+| Command | 0 | 1 | 2 |
+|---|---|---|---|
+| `wm new` | created, or an existing workstream was reported | invalid options or a failure | usage error |
+| `wm find` | found | nothing found (no output on stdout or stderr) | invalid options, a repo not matched or ambiguous, or any other error |
+| `wm set` | set | the id is held by another workstream, or invalid input | usage error |
+
+A usage error is one the command line parser catches before `wm` runs: an unknown option or an
+option missing its value. Every command exits 2 on one.

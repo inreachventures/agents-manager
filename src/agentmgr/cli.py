@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 import time
@@ -20,9 +21,9 @@ app = typer.Typer(
 )
 
 
-def _fail(msg: str) -> None:
+def _fail(msg: str, code: int = 1) -> None:
     typer.secho(f"error: {msg}", fg="red", err=True)
-    raise typer.Exit(1)
+    raise typer.Exit(code)
 
 
 def _service():
@@ -31,19 +32,25 @@ def _service():
     return workstream
 
 
-def _run(fn, *args, **kwargs):
-    """Call the service, turning expected errors into a clean message."""
+def _expected_errors() -> tuple[type[Exception], ...]:
     from .gitops import GitError
     from .naming import NamingError
     from .repos import RepoMatchError
     from .tmux import TmuxError
-    from .workstream import AlreadyExists, WorkstreamError
+    from .workstream import WorkstreamError
+
+    return WorkstreamError, NamingError, RepoMatchError, GitError, TmuxError
+
+
+def _run(fn, *args, **kwargs):
+    """Call the service, turning expected errors into a clean message."""
+    from .workstream import AlreadyExists
 
     try:
         return fn(*args, **kwargs)
     except AlreadyExists:
         raise
-    except (WorkstreamError, NamingError, RepoMatchError, GitError, TmuxError) as e:
+    except _expected_errors() as e:
         _fail(str(e))
 
 
@@ -87,16 +94,17 @@ def new(
         "--env", help="KEY=VALUE for the session's environment (repeatable)")] = None,
     deny_tool: Annotated[list[str] | None, typer.Option(
         "--deny-tool", help="Permission rule to deny (repeatable)")] = None,
-    json_: Annotated[bool, typer.Option("--json", help="Print the result as JSON (needs --no-open)")] = False,
+    json_: Annotated[bool, typer.Option(
+        "--json", help="Print the result as JSON (needs --no-open when a session starts)")] = False,
 ) -> None:
     """Create a workstream. With no arguments you land in Claude and describe the task (voice or text)."""
     svc = _service()
-    if json_ and open_:
+    if json_ and launch and open_:
         _fail("--json needs --no-open")
     if adopt and not (name and repo):
         _fail("--adopt needs --name and at least one --repo")
-    if adopt and (external_id or task_file):
-        _fail("--adopt cannot be combined with --external-id or --task-file")
+    if adopt and (external_id or task_file or permission_mode or env or deny_tool):
+        _fail("--adopt cannot be combined with --external-id, --task-file, --permission-mode, --env or --deny-tool")
     launch_settings = None
     if permission_mode or env or deny_tool:
         launch_settings = svc.db.Launch(permission_mode, _run(svc.parse_env, env or []), deny_tool or [])
@@ -108,9 +116,12 @@ def new(
         if launch:
             _run(svc.start_session, svc.db.get_workstream(svc.db.connect(), ws.key), initial_prompt=task)
     else:
+        # plugin code runs inside `new` and may print; under --json only the result may reach stdout
+        quiet = contextlib.redirect_stdout(sys.stderr) if json_ else contextlib.nullcontext()
         try:
-            ws = _run(svc.new, ticket=ticket, name=name, repo_queries=repo, task=task, launch=launch,
-                      external_id=external_id, task_file=task_file, launch_settings=launch_settings)
+            with quiet:
+                ws = _run(svc.new, ticket=ticket, name=name, repo_queries=repo, task=task, launch=launch,
+                          external_id=external_id, task_file=task_file, launch_settings=launch_settings)
         except svc.AlreadyExists as e:
             _report_existing(e, json_)
             return
@@ -142,10 +153,10 @@ def set_cmd(
     """Set a workstream's 3-word name, ticket id and/or external id."""
     svc = _service()
     ws, warnings = _run(svc.set_, key, name=name, ticket=ticket, external_id=external_id)
-    if name is None and ticket is None:
-        typer.echo(f"{ws.key}: external id={external_id or '-'}")
-    else:
-        typer.echo(f"{ws.key}: name={ws.name!r} ticket={ws.ticket or '-'}")
+    shown = [] if name is None and ticket is None else [f"name={ws.name!r}", f"ticket={ws.ticket or '-'}"]
+    if external_id is not None:
+        shown.append(f"external id={external_id or '-'}")
+    typer.echo(f"{ws.key}: {' '.join(shown)}")
     for w in warnings:
         typer.echo(f"note: {w}")
 
@@ -157,11 +168,15 @@ def find(
     branch: Annotated[str | None, typer.Option("--branch", "-b", help="Branch checked out in the repo")] = None,
     json_: Annotated[bool, typer.Option("--json", help="Print key, archived, folder and external id as JSON")] = False,
 ) -> None:
-    """Print the key of the workstream holding an external id, or working on a repo's branch. Exit 1 if none."""
+    """Print the key of the workstream holding an external id, or working on a repo's branch.
+    Exit 1 if none, 2 on an error."""
     if bool(external_id) == bool(repo or branch) or bool(repo) != bool(branch):
-        _fail("give --external-id, or --repo with --branch")
+        _fail("give --external-id, or --repo with --branch", code=2)
     svc = _service()
-    ws = _run(svc.find_external, external_id) if external_id else _run(svc.find_branch, repo, branch)
+    try:
+        ws = svc.find_external(external_id) if external_id else svc.find_branch(repo, branch)
+    except Exception as e:  # noqa: BLE001 - callers rely on exit 1 meaning only "nothing found"
+        _fail(str(e) if isinstance(e, _expected_errors()) else f"{type(e).__name__}: {e}", code=2)
     if ws is None:
         raise typer.Exit(1)
     if json_:
