@@ -226,3 +226,81 @@ def test_failed_create_after_extra_row_rolls_back(env):
     assert db.find_by_external_id(conn, "acme:z") is None
     assert db.list_workstreams(conn) == []
     assert not (env.workstreams / "WS-1").exists()
+
+
+def test_set_external_id(env):
+    one = ws_mod.new(launch=False, name="one thing")
+    ws_mod.new(launch=False, name="two thing")
+    ws, warnings = ws_mod.set_(one.key, external_id="github:acme/web#12")
+    assert db.get_external_id(db.connect(), ws.key) == "github:acme/web#12" and warnings == []
+    with pytest.raises(ws_mod.WorkstreamError, match="already held by WS-1"):
+        ws_mod.set_("WS-2", external_id="github:acme/web#12")
+    ws_mod.set_(one.key, external_id="")
+    assert db.get_external_id(db.connect(), one.key) is None
+    with pytest.raises(ws_mod.WorkstreamError, match="nothing to set"):
+        ws_mod.set_(one.key)
+    with pytest.raises(ws_mod.WorkstreamError):
+        ws_mod.set_(one.key, external_id="x" * 201)
+
+
+def _find_setup(env):
+    from typer.testing import CliRunner
+
+    ws = ws_mod.new(launch=False, name="find me", repo_queries=["web"], external_id="github:acme/web#12")
+    branch = db.list_repos(db.connect(), ws.key)[0].branch
+    return CliRunner(), ws, branch
+
+
+def test_find_cli(env):
+    from agentmgr import cli
+
+    runner, ws, branch = _find_setup(env)
+    found = runner.invoke(cli.app, ["find", "--external-id", "github:acme/web#12", "--json"])
+    assert found.exit_code == 0, found.output
+    assert json.loads(found.stdout)["key"] == "WS-1"
+    assert json.loads(found.stdout)["external_id"] == "github:acme/web#12"
+    by_branch = runner.invoke(cli.app, ["find", "--repo", "web", "--branch", branch])
+    assert by_branch.exit_code == 0 and by_branch.stdout == "WS-1\n"
+    missing = runner.invoke(cli.app, ["find", "--external-id", "github:acme/web#99"])
+    assert missing.exit_code == 1 and missing.stdout == ""
+    assert runner.invoke(cli.app, ["find"]).exit_code == 1
+    assert runner.invoke(cli.app, ["find", "--external-id", "x", "--repo", "web", "--branch", branch]).exit_code == 1
+    assert runner.invoke(cli.app, ["find", "--repo", "web"]).exit_code == 1
+
+
+def test_set_cli_external_id(env):
+    from typer.testing import CliRunner
+
+    from agentmgr import cli
+
+    ws_mod.new(launch=False, name="one thing")
+    result = CliRunner().invoke(cli.app, ["set", "WS-1", "--external-id", "linear:ACME-4"])
+    assert result.exit_code == 0 and "external id=linear:ACME-4" in result.stdout
+
+
+def test_ls_json_has_external_id(env, monkeypatch):
+    monkeypatch.setattr("agentmgr.gh.available", lambda: False)
+    runner, ws, _ = _find_setup(env)
+    from agentmgr import cli
+
+    rows = json.loads(runner.invoke(cli.app, ["ls", "--json"]).stdout)
+    assert rows[0]["external_id"] == "github:acme/web#12"
+
+
+def test_no_repo_task_file_workstream_is_not_intake(env, tmp_path):
+    from agentmgr import view
+
+    brief = tmp_path / "brief.md"
+    brief.write_text("## Goal\nlook into it\n")
+    ws_mod.new(launch=False, name="cost spike", task_file=brief)
+    ws_mod.new(launch=False)
+    rows = {r.ws.key: r for r in view.load(git_status=False)}
+    assert rows["WS-1"].intake is False
+    assert rows["WS-2"].intake is True
+
+
+def test_intake_mentions_external_id(env):
+    ws = ws_mod.new(launch=False)
+    text = (ws.path / "CLAUDE.md").read_text()
+    assert f"wm set {ws.key} --external-id" in text
+    assert "github:<owner>/<repo>#<number>" in text

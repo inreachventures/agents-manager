@@ -136,12 +136,39 @@ def set_cmd(
     key: str,
     name: Annotated[str | None, typer.Option("--name", "-n")] = None,
     ticket: Annotated[str | None, typer.Option("--ticket")] = None,
+    external_id: Annotated[str | None, typer.Option(
+        "--external-id", help="Caller's id for this work, e.g. github:acme/web#12 (\"\" clears it)")] = None,
 ) -> None:
-    """Set a workstream's 3-word name and/or ticket id."""
-    ws, warnings = _run(_service().set_, key, name=name, ticket=ticket)
-    typer.echo(f"{ws.key}: name={ws.name!r} ticket={ws.ticket or '-'}")
+    """Set a workstream's 3-word name, ticket id and/or external id."""
+    svc = _service()
+    ws, warnings = _run(svc.set_, key, name=name, ticket=ticket, external_id=external_id)
+    if name is None and ticket is None:
+        typer.echo(f"{ws.key}: external id={external_id or '-'}")
+    else:
+        typer.echo(f"{ws.key}: name={ws.name!r} ticket={ws.ticket or '-'}")
     for w in warnings:
         typer.echo(f"note: {w}")
+
+
+@app.command()
+def find(
+    external_id: Annotated[str | None, typer.Option("--external-id", help="The id given to `wm new`/`wm set`")] = None,
+    repo: Annotated[str | None, typer.Option("--repo", "-r", help="Repo name (with --branch)")] = None,
+    branch: Annotated[str | None, typer.Option("--branch", "-b", help="Branch checked out in the repo")] = None,
+    json_: Annotated[bool, typer.Option("--json", help="Print key, archived, folder and external id as JSON")] = False,
+) -> None:
+    """Print the key of the workstream holding an external id, or working on a repo's branch. Exit 1 if none."""
+    if bool(external_id) == bool(repo or branch) or bool(repo) != bool(branch):
+        _fail("give --external-id, or --repo with --branch")
+    svc = _service()
+    ws = _run(svc.find_external, external_id) if external_id else _run(svc.find_branch, repo, branch)
+    if ws is None:
+        raise typer.Exit(1)
+    if json_:
+        typer.echo(json.dumps({"key": ws.key, "archived": ws.status == svc.db.ARCHIVED, "folder": ws.folder,
+                               "external_id": svc.db.get_external_id(svc.db.connect(), ws.key)}))
+    else:
+        typer.echo(ws.key)
 
 
 @app.command("add-repo")

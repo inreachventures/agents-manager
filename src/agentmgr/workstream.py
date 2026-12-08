@@ -133,14 +133,15 @@ def _update_symlink(ws: db.Workstream, cfg: Config) -> None:
             target.symlink_to(ws.path.name)
 
 
-def is_intake(ws: db.Workstream, repo_count: int) -> bool:
-    return not (ws.name and repo_count and (ws.path / templates.TASK_FILE).exists())
-
-
 # ---------------------------------------------------------------------------- new
 
 
 MAX_EXTERNAL_ID = 200
+
+
+def _check_external_id(external_id: str) -> None:
+    if not 0 < len(external_id) <= MAX_EXTERNAL_ID:
+        raise WorkstreamError(f"the external id must be 1 to {MAX_EXTERNAL_ID} characters")
 
 
 def split_repo_query(query: str) -> tuple[str, str | None]:
@@ -160,8 +161,8 @@ def new(ticket: str | None = None, name: str | None = None, repo_queries: list[s
     cfg = get_config()
     conn = _conn()
     split_queries = [split_repo_query(q) for q in (repo_queries or [])]
-    if external_id is not None and not 0 < len(external_id) <= MAX_EXTERNAL_ID:
-        raise WorkstreamError(f"the external id must be 1 to {MAX_EXTERNAL_ID} characters")
+    if external_id is not None:
+        _check_external_id(external_id)
     if task_file and not name:
         raise WorkstreamError("--task-file needs --name")
     if task_file and not task_file.is_file():
@@ -298,8 +299,9 @@ def new_example() -> db.Workstream | None:
 # ---------------------------------------------------------------------------- set
 
 
-def set_(key: str, name: str | None = None, ticket: str | None = None) -> tuple[db.Workstream, list[str]]:
-    """Set name and/or ticket. Returns (workstream, warnings)."""
+def set_(key: str, name: str | None = None, ticket: str | None = None,
+         external_id: str | None = None) -> tuple[db.Workstream, list[str]]:
+    """Set name, ticket and/or external id (`""` clears it). Returns (workstream, warnings)."""
     conn = _conn()
     ws = require(conn, key)
     fields: dict = {}
@@ -311,8 +313,17 @@ def set_(key: str, name: str | None = None, ticket: str | None = None) -> tuple[
         if t != ws.ticket:
             _ensure_ticket_free(conn, t)
         fields["ticket"] = t
+    if not fields and external_id is None:
+        raise WorkstreamError("nothing to set: pass --name, --ticket and/or --external-id")
+    if external_id:
+        _check_external_id(external_id)
+    if external_id is not None:
+        try:
+            db.set_external_id(conn, ws.key, external_id or None)
+        except db.ExternalIdTaken as taken:
+            raise WorkstreamError(f"external id {external_id!r} is already held by {taken.key}") from taken
     if not fields:
-        raise WorkstreamError("nothing to set: pass --name and/or --ticket")
+        return ws, warnings
     links = db.list_repos(conn, ws.key)
     if links:
         warnings.append(
@@ -322,6 +333,15 @@ def set_(key: str, name: str | None = None, ticket: str | None = None) -> tuple[
     ws = db.get_workstream(conn, ws.key)
     regenerate(conn, ws)
     return ws, warnings
+
+
+def find_external(external_id: str) -> db.Workstream | None:
+    return db.find_by_external_id(_conn(), external_id)
+
+
+def find_branch(repo_query: str, branch: str) -> db.Workstream | None:
+    repo = repos.match(repo_query, repos.discover(get_config()))
+    return db.find_on_branch(_conn(), repo.name, branch)
 
 
 # ---------------------------------------------------------------------------- repos

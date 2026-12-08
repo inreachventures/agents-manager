@@ -17,7 +17,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import db, fetcher, gh, gitops, guard, naming, notify, plugins, tmux
+from . import db, fetcher, gh, gitops, guard, naming, notify, plugins, templates, tmux
 from .config import get_config
 from .plugin import HookContext, HookResult
 
@@ -162,7 +162,7 @@ def on_session_start(conn, ws: db.Workstream, payload: dict) -> str:
         lines.append(f"- {Path(link.worktree_path).name}/: {state}; {prs_text}")
     if not links:
         lines.append("- no repos attached yet")
-    if not (ws.path / "TASK.md").exists() or not ws.name or not links:
+    if templates.is_intake(ws):
         lines.append("Intake is not complete — follow the Intake section of CLAUDE.md before changing code.")
     return "\n".join(lines)
 
