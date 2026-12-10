@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from . import db, diffs, fetcher, gh, gitops, plugins, sessioncolor, tmux, view, workstream
-from .config import Config, get_config, save_paths
+from .config import Config, get_config, save_paths, save_remote_control
 from .naming import NamingError
 from .plugin import Badge, PluginError
 from .repos import RepoMatchError, discover
@@ -222,6 +222,7 @@ def setup() -> dict:
     return {
         "code_roots": [str(p) for p in cfg.code_roots], "repos": [str(p) for p in cfg.repos],
         "workstreams_dir": str(cfg.workstreams_dir), "config_file": str(cfg.config_file),
+        "remote_control": cfg.remote_control,
         "from_env": "AGENTMGR_CODE_ROOTS" in os.environ,  # the file's code_roots don't apply then
         # claude: the command sessions run, as New and Resume check it
         "tools": {"claude": shutil.which(cfg.claude_cmd), **{t: shutil.which(t) for t in ("tmux", "git", "gh")}},
@@ -602,6 +603,11 @@ class Server:
         conn = db.connect()
         for ws in db.list_workstreams(conn):
             workstream.regenerate(conn, ws)
+        return setup()
+
+    def rpc_save_remote_control(self, on: bool) -> dict:
+        """Turn Remote Control for new sessions on or off. Nothing to regenerate: claude_command reads it at launch."""
+        save_remote_control(bool(on))
         return setup()
 
     def rpc_focus(self, active: bool) -> dict:

@@ -668,6 +668,8 @@ def claude_command(ws: db.Workstream, *, resume: bool, initial_prompt: str | Non
     cmd += ["--settings", json.dumps({"autoMemoryDirectory": str(cfg.memory_dir)})]
     if mode := db.get_launch(_conn(), ws.key).permission_mode:
         cmd += ["--permission-mode", mode]
+    if cfg.remote_control:
+        cmd.append(f"--remote-control={ws.label}")  # one argument: a bare flag would take the prompt below as its name
     if initial_prompt:
         cmd.append(initial_prompt)
     return cmd

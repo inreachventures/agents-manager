@@ -24,6 +24,7 @@ class Config:
     tmux_socket: str = "agentmgr"
     extra: dict = field(default_factory=dict)
     repos: tuple[Path, ...] = ()  # single repos outside the code roots
+    remote_control: bool = False  # start sessions with Claude Code's Remote Control
 
     @property
     def config_file(self) -> Path:
@@ -70,6 +71,7 @@ def load_config() -> Config:
         tmux_socket=os.environ.get("AGENTMGR_TMUX_SOCKET", data.get("tmux_socket", "agentmgr")),
         extra=data,
         repos=tuple(_expand(r) for r in data.get("repos", [])),
+        remote_control=data.get("remote_control") is True,
     )
 
 
@@ -80,10 +82,19 @@ def _short(path: Path) -> str:
 
 def save_paths(code_roots: list[Path], repos: list[Path]) -> None:
     """Write `code_roots` and `repos` to config.toml, leaving the rest of the file (comments too) as it is."""
+    _save_keys({key: json.dumps([_short(p) for p in paths])
+                for key, paths in (("code_roots", code_roots), ("repos", repos))})
+
+
+def save_remote_control(on: bool) -> None:
+    """Write `remote_control` to config.toml, leaving the rest of the file as it is."""
+    _save_keys({"remote_control": json.dumps(on)})
+
+
+def _save_keys(values: dict[str, str]) -> None:
+    """Set these top-level keys (name -> TOML-encoded value) in config.toml, leaving the rest of the file as it is."""
     cfg = get_config()
     text = cfg.config_file.read_text() if cfg.config_file.exists() else ""
-    values = {key: json.dumps([_short(p) for p in paths])
-              for key, paths in (("code_roots", code_roots), ("repos", repos))}
     lines, out, done, i = text.splitlines(), [], set(), 0
     in_table = False
     while i < len(lines):
