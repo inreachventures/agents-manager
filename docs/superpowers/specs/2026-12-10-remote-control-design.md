@@ -50,7 +50,7 @@ default.
 - The app server reports the setting in `setup()` and gains an RPC to change it. The app's Settings → wm
   tab gets a switch, "Start sessions with Remote Control", with a caption saying it applies from each
   session's next start or resume.
-- Docs: the config snippet in `README.md` and `docs/cli.md`.
+- Docs: the config snippet in `README.md` (`docs/cli.md` has no config section).
 
 ## Left to the builder
 
