@@ -106,11 +106,12 @@ def _top_rule(plain: str) -> bool:
 def prompt_text(screen: str) -> str | None:
     """What is typed at Claude's prompt in `screen` (tmux.capture), its dim placeholder left out; None when no
     one-line prompt shows. The prompt is the last line starting with ❯ between two rules (see _top_rule): a draft
-    over several lines has no rule right under its first line, so it's never taken for an empty prompt."""
+    over several lines has no rule right under its first line, so it's never taken for an empty prompt, and its
+    later lines are indented, so a ❯ in them (a pasted prompt box) isn't taken for Claude's, which starts the line."""
     lines = screen.splitlines()
     plain = [_plain(line) for line in lines]
     for i in range(len(lines) - 2, 0, -1):
-        if plain[i].startswith(PROMPT) and _top_rule(plain[i - 1]):
+        if ANSI.sub("", lines[i]).startswith(PROMPT) and _top_rule(plain[i - 1]):
             if not _rule(plain[i + 1]):
                 return None
             return _plain(DIM.sub("", lines[i])).removeprefix(PROMPT).strip()

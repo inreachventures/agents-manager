@@ -42,6 +42,14 @@ def test_only_a_dim_run_that_ends_counts_as_the_placeholder():
     assert sessioncolor.prompt_text("") is None
 
 
+def test_a_draft_that_draws_a_prompt_box_is_not_an_empty_prompt():
+    # lines pasted into a draft are indented under its first line, so a ❯ inside a draft isn't Claude's prompt
+    draft = "\n".join([f"{RULE[:-5]} demo ─{E_}[39m", f"{E_}[39m❯\xa0first", "  ──── x ─", "  ❯", RULE,
+                       f"  {E_}[38;5;246m-- INSERT --{E_}[39m"])
+    assert sessioncolor.prompt_text(draft) is None
+    assert not sessioncolor.prompt_ready(draft, vim=True)
+
+
 def test_vim_keys_when_set_or_unreadable(env):
     home = Path.home()
     assert not sessioncolor.vim_keys()
