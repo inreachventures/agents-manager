@@ -134,6 +134,7 @@ struct SettingsView: View {
     @AppStorage("wmPath") private var wmPath = ""
     @AppStorage("optionAsMeta") private var optionAsMeta = false
     @AppStorage(AppAppearance.key) private var appearance = AppAppearance.system
+    @State private var remoteControl = false
 
     var body: some View {
         TabView {
@@ -166,6 +167,14 @@ struct SettingsView: View {
             .tabItem { Label("Terminal", systemImage: "terminal") }
 
             Form {
+                // Set by the user's flip only (the Binding's setter), so loading the saved state never saves.
+                Toggle("Start sessions with Remote Control", isOn: Binding(
+                    get: { remoteControl },
+                    set: { setRemoteControl($0) }))
+                Text("Lets you answer a session from the Claude app on your phone or the web. Applies from each "
+                     + "session's next start or resume; in a running session, type /remote-control.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 let bundled = ShellEnvironment.bundledWM
                 TextField("wm executable", text: $wmPath,
                           prompt: Text(bundled == nil ? "found on your PATH" : "the one inside this app"))
@@ -186,12 +195,29 @@ struct SettingsView: View {
                 }
             }
             .tabItem { Label("wm", systemImage: "gearshape") }
+            .task {
+                if let info: SetupInfo = try? await model.backend.call("setup") { remoteControl = info.remoteControl }
+            }
 
             PluginsSettings()
                 .tabItem { Label("Plugins", systemImage: "puzzlepiece.extension") }
         }
         .padding(20)
         .frame(width: 520)
+    }
+
+    /// Show the flip at once, save it, and put the switch back if the save fails.
+    private func setRemoteControl(_ on: Bool) {
+        let before = remoteControl
+        remoteControl = on
+        Task {
+            do {
+                let saved: SetupInfo = try await model.backend.call("save_remote_control", ["on": on])
+                remoteControl = saved.remoteControl
+            } catch {
+                remoteControl = before
+            }
+        }
     }
 }
 
