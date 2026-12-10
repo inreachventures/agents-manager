@@ -10,7 +10,8 @@ import pytest
 from agentmgr import db, server, sessioncolor, tmux, workstream
 from agentmgr import workstream as ws_mod
 
-# The prompt area of real Claude Code 2.1.325 screens (tmux capture-pane -e), with a past prompt above it
+# The prompt area of real Claude Code screens (tmux capture-pane -e): 2.1.325 with a past prompt above it, and
+# 2.1.341 started with --name ("named-...")
 REAL = json.loads((Path(__file__).parent / "data" / "claude-prompts.json").read_text(encoding="utf-8"))
 E_ = "\x1b"
 RULE = f"{E_}[38;5;244m" + "─" * 40 + f"{E_}[39m"
@@ -24,10 +25,13 @@ def test_prompt_detection_on_real_claude_screens():
     text = {name: sessioncolor.prompt_text(s) for name, s in REAL.items()}
     draft = "fix the flaky test"
     assert text == {"empty": "", "empty-normal": "", "draft": draft, "draft-normal": draft, "multiline": None,
-                    "typed-command": "/color green"}
+                    "typed-command": "/color green",
+                    # 2.1.341 writes the session's --name (wm always gives one) into the rule above the prompt
+                    "named-empty": "", "named-draft": draft, "named-multiline": None}
     ready = {name for name, s in REAL.items() if sessioncolor.prompt_ready(s, vim=True)}
-    assert ready == {"empty"}  # not in vim normal mode, nor over a draft of one line or several
-    assert {name for name, s in REAL.items() if sessioncolor.prompt_ready(s, vim=False)} == {"empty", "empty-normal"}
+    assert ready == {"empty", "named-empty"}  # not in vim normal mode, nor over a draft of one line or several
+    assert ({name for name, s in REAL.items() if sessioncolor.prompt_ready(s, vim=False)}
+            == {"empty", "empty-normal", "named-empty"})
 
 
 def test_only_a_dim_run_that_ends_counts_as_the_placeholder():
