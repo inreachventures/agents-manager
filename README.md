@@ -175,6 +175,7 @@ Optional config in `~/.agents-manager/config.toml` (Settings → Repos edits the
 code_roots = ["~/code"]                # folders holding your repos; their checkouts are protected
 repos = ["~/elsewhere/side-project"]   # single repos kept elsewhere, protected the same way
 workstreams_dir = "~/workstreams"      # where workstream folders are created
+remote_control = false                 # start sessions with Remote Control (Settings → wm)
 ```
 
 ## Plugins

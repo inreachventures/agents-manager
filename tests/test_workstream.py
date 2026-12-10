@@ -46,6 +46,36 @@ def test_memory_is_shared_across_workstreams(env, monkeypatch):
     assert "## Memory" in (ws.path / "CLAUDE.md").read_text()
 
 
+def _set_remote_control(value: str) -> None:
+    from agentmgr import config
+
+    config.get_config().config_file.write_text(f"remote_control = {value}\n")
+    config.get_config.cache_clear()
+
+
+def test_remote_control_off_by_default(env):
+    ws = new()
+    cmd = ws_mod.claude_command(ws, resume=False)
+    assert not [a for a in cmd if a.startswith("--remote-control")]
+
+
+def test_remote_control_on_adds_named_flag(env):
+    _set_remote_control("true")
+    ws = new(name="it's fine")
+    assert " " in ws.label  # a name with spaces stays one argument
+    for resume in (False, True):
+        cmd = ws_mod.claude_command(ws, resume=resume)
+        assert cmd.count(f"--remote-control={ws.label}") == 1
+        assert len([a for a in cmd if a.startswith("--remote-control")]) == 1
+    assert ws_mod.claude_command(ws, resume=False, initial_prompt="do it")[-1] == "do it"
+
+
+def test_remote_control_non_bool_is_off(env):
+    _set_remote_control('"yes"')
+    cmd = ws_mod.claude_command(new(), resume=False)
+    assert not [a for a in cmd if a.startswith("--remote-control")]
+
+
 def test_no_session_starts_without_claude_code(env, monkeypatch):
     from agentmgr import config, server, tmux
 

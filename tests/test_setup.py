@@ -1,6 +1,7 @@
 import io
 import json
 import tomllib
+from concurrent.futures import ThreadPoolExecutor
 
 from agentmgr import config, guard, repos, server
 from agentmgr import workstream as ws_mod
@@ -27,6 +28,53 @@ def test_save_paths_rewrites_only_its_keys(env, monkeypatch):
     assert data["extra"] == {"repos": ["not ours"]}  # a table's own keys are left alone
     cfg = config.get_config()
     assert cfg.code_roots == (env.code,) and cfg.repos == (side,) and cfg.checkouts == (env.code, side)
+
+
+def test_save_remote_control_rewrites_only_its_key(env):
+    cfg_file = config.get_config().config_file
+    cfg_file.write_text('# mine\nclaude_cmd = "claude"  # keep\n\n[extra]\nremote_control = "table"\n')
+    config.save_remote_control(True)
+    text = cfg_file.read_text()
+    assert "# mine" in text and 'claude_cmd = "claude"  # keep' in text
+    data = tomllib.loads(text)
+    assert data["remote_control"] is True and data["extra"] == {"remote_control": "table"}
+    assert config.get_config().remote_control is True
+    config.save_remote_control(False)
+    text = cfg_file.read_text()
+    assert tomllib.loads(text)["remote_control"] is False and text.count("remote_control =") == 2  # ours + the table's
+    assert config.get_config().remote_control is False
+
+
+def test_concurrent_saves_keep_both_keys(env, monkeypatch):
+    monkeypatch.delenv("AGENTMGR_CODE_ROOTS")
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        jobs = [pool.submit(config.save_remote_control, True) for _ in range(20)]
+        jobs += [pool.submit(config.save_paths, [env.code], []) for _ in range(20)]
+        for job in jobs:
+            job.result()
+    data = tomllib.loads(config.get_config().config_file.read_text())
+    assert data["remote_control"] is True and data["code_roots"]
+
+
+def test_save_remote_control_without_config_file(env):
+    cfg_file = config.get_config().config_file
+    cfg_file.unlink(missing_ok=True)
+    config.save_remote_control(True)
+    assert config.get_config().remote_control is True
+
+
+def test_remote_control_requests(env):
+    srv = server.Server(io.StringIO())
+
+    def ask(method, **params):
+        srv.out.seek(0)
+        srv.out.truncate()
+        srv.call(json.dumps({"id": 1, "method": method, "params": params}))
+        return json.loads(srv.out.getvalue().splitlines()[0])
+
+    assert ask("setup")["result"]["remote_control"] is False
+    assert ask("save_remote_control", on=True)["result"]["remote_control"] is True
+    assert ask("setup")["result"]["remote_control"] is True
 
 
 def test_single_repos_are_found_and_guarded_like_the_code_roots(env, monkeypatch):
