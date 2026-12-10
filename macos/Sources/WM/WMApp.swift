@@ -135,6 +135,8 @@ struct SettingsView: View {
     @AppStorage("optionAsMeta") private var optionAsMeta = false
     @AppStorage(AppAppearance.key) private var appearance = AppAppearance.system
     @State private var remoteControl = false
+    @State private var remoteControlError: String?
+    @State private var savingRemoteControl = false
 
     var body: some View {
         TabView {
@@ -171,10 +173,12 @@ struct SettingsView: View {
                 Toggle("Start sessions with Remote Control", isOn: Binding(
                     get: { remoteControl },
                     set: { setRemoteControl($0) }))
+                    .disabled(savingRemoteControl)
                 Text("Lets you answer a session from the Claude app on your phone or the web. Applies from each "
                      + "session's next start or resume; in a running session, type /remote-control.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                if let remoteControlError { Text(remoteControlError).font(.caption).foregroundStyle(.red) }
                 let bundled = ShellEnvironment.bundledWM
                 TextField("wm executable", text: $wmPath,
                           prompt: Text(bundled == nil ? "found on your PATH" : "the one inside this app"))
@@ -196,7 +200,7 @@ struct SettingsView: View {
             }
             .tabItem { Label("wm", systemImage: "gearshape") }
             .task {
-                if let info: SetupInfo = try? await model.backend.call("setup") { remoteControl = info.remoteControl }
+                if let info: SetupInfo = try? await model.backend.call("setup") { remoteControl = info.remoteControl ?? false }
             }
 
             PluginsSettings()
@@ -210,12 +214,16 @@ struct SettingsView: View {
     private func setRemoteControl(_ on: Bool) {
         let before = remoteControl
         remoteControl = on
+        remoteControlError = nil
+        savingRemoteControl = true
         Task {
+            defer { savingRemoteControl = false }
             do {
                 let saved: SetupInfo = try await model.backend.call("save_remote_control", ["on": on])
-                remoteControl = saved.remoteControl
+                remoteControl = saved.remoteControl ?? false
             } catch {
                 remoteControl = before
+                remoteControlError = error.localizedDescription
             }
         }
     }

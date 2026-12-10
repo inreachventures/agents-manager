@@ -9,7 +9,8 @@ struct SetupInfo: Decodable {
     var tools: [String: String?]
     var found: [String]
     var problems: [String]
-    var remoteControl: Bool
+    /// Absent from an older wm, which reads as off.
+    var remoteControl: Bool?
 
     static let claudeHint = "Claude Code isn't installed: see claude.com/claude-code"
 

@@ -1,6 +1,7 @@
 import io
 import json
 import tomllib
+from concurrent.futures import ThreadPoolExecutor
 
 from agentmgr import config, guard, repos, server
 from agentmgr import workstream as ws_mod
@@ -42,6 +43,17 @@ def test_save_remote_control_rewrites_only_its_key(env):
     text = cfg_file.read_text()
     assert tomllib.loads(text)["remote_control"] is False and text.count("remote_control =") == 2  # ours + the table's
     assert config.get_config().remote_control is False
+
+
+def test_concurrent_saves_keep_both_keys(env, monkeypatch):
+    monkeypatch.delenv("AGENTMGR_CODE_ROOTS")
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        jobs = [pool.submit(config.save_remote_control, True) for _ in range(20)]
+        jobs += [pool.submit(config.save_paths, [env.code], []) for _ in range(20)]
+        for job in jobs:
+            job.result()
+    data = tomllib.loads(config.get_config().config_file.read_text())
+    assert data["remote_control"] is True and data["code_roots"]
 
 
 def test_save_remote_control_without_config_file(env):
