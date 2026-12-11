@@ -198,7 +198,7 @@ def allowed_tools(ws: Workstream, memory_dir: Path, extra: list[str]) -> list[st
             f"Edit(//{str(memory_dir).strip('/')}/**)", *extra]
 
 
-def settings_json(ws: Workstream, wm: str, checkouts: list[str], deny_tools: list[str]) -> str:
+def settings_json(ws: Workstream, wm: str, checkouts: list[str], deny_tools: list[str], ask_tools: list[str]) -> str:
     """`checkouts`: code roots and single repos, where edits are denied."""
     hooks: dict[str, list] = {}
     for event, matcher in HOOK_EVENTS.items():
@@ -213,6 +213,7 @@ def settings_json(ws: Workstream, wm: str, checkouts: list[str], deny_tools: lis
     settings = {
         "permissions": {
             "deny": deny,
+            "ask": ask_tools,
         },
         "hooks": hooks,
     }
@@ -221,11 +222,11 @@ def settings_json(ws: Workstream, wm: str, checkouts: list[str], deny_tools: lis
 
 def write(ws: Workstream, repos: list[RepoLink], available_repos: list[str], wm: str,
           checkouts: list[str], memory_dir: Path, pending_repos: list[str] | None, plugin_sections: list[str],
-          replacements: dict[str, str], deny_tools: list[str]) -> None:
+          replacements: dict[str, str], deny_tools: list[str], ask_tools: list[str]) -> None:
     _replace(ws.path / "CLAUDE.md",
              claude_md(ws, repos, available_repos, memory_dir, pending_repos, plugin_sections, replacements))
     (ws.path / ".claude").mkdir(exist_ok=True)
-    _replace(ws.path / ".claude" / "settings.json", settings_json(ws, wm, checkouts, deny_tools))
+    _replace(ws.path / ".claude" / "settings.json", settings_json(ws, wm, checkouts, deny_tools, ask_tools))
 
 
 def _replace(path: Path, text: str) -> None:

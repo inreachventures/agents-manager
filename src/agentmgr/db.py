@@ -148,26 +148,32 @@ class Launch:
     permission_mode: str | None
     env: dict[str, str]
     deny_tools: list[str]
+    ask_tools: list[str]
 
     @classmethod
     def empty(cls) -> Launch:
-        return cls(None, {}, [])
+        return cls(None, {}, [], [])
+
+    def _fields(self) -> dict:
+        return {"permission_mode": self.permission_mode, "env": self.env, "deny_tools": self.deny_tools,
+                "ask_tools": self.ask_tools}
 
     def to_json(self) -> str:
-        return json.dumps({"permission_mode": self.permission_mode, "env": self.env, "deny_tools": self.deny_tools})
+        return json.dumps(self._fields())
 
     def to_dict(self) -> dict | None:
         """None when nothing is set, as for a workstream that never had launch settings."""
         if self == Launch.empty():
             return None
-        return {"permission_mode": self.permission_mode, "env": self.env, "deny_tools": self.deny_tools}
+        return self._fields()
 
     @classmethod
     def from_json(cls, text: str | None) -> Launch:
         if not text:
             return cls.empty()
         data = json.loads(text)
-        return cls(data.get("permission_mode"), dict(data.get("env") or {}), list(data.get("deny_tools") or []))
+        return cls(data.get("permission_mode"), dict(data.get("env") or {}), list(data.get("deny_tools") or []),
+                   list(data.get("ask_tools") or []))
 
 
 class ExternalIdTaken(Exception):

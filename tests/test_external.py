@@ -54,7 +54,7 @@ def test_launch_round_trip(env):
     one, two = make("one"), make("two")
     conn = db.connect()
     assert db.get_launch(conn, one.key) == db.Launch.empty()
-    launch = db.Launch("auto", {"AWS_PROFILE": "readonly-bot"}, ["Bash(mail send *)"])
+    launch = db.Launch("auto", {"AWS_PROFILE": "readonly-bot"}, ["Bash(mail send *)"], [])
     db.set_launch(conn, one.key, launch)
     assert db.get_launch(conn, one.key) == launch
     db.add_external_id(conn, one.key, EXTERNAL_ID)
@@ -86,11 +86,43 @@ def test_deny_tools_are_written_to_settings(env):
 
     ws = make("deny")
     conn = db.connect()
-    db.set_launch(conn, ws.key, db.Launch(None, {}, ["mcp__crm__update_record"]))
+    db.set_launch(conn, ws.key, db.Launch(None, {}, ["mcp__crm__update_record"], []))
     ws_mod.regenerate(conn, ws)
     deny = json.loads((ws.path / ".claude" / "settings.json").read_text())["permissions"]["deny"]
     assert "EnterWorktree" in deny
     assert "mcp__crm__update_record" in deny
+
+
+def test_ask_tools_are_written_to_settings(env):
+    import json
+
+    ws = make("ask")
+    conn = db.connect()
+    db.set_launch(conn, ws.key, db.Launch(None, {}, [], ["Bash(gh pr merge *)"]))
+    ws_mod.regenerate(conn, ws)
+    permissions = json.loads((ws.path / ".claude" / "settings.json").read_text())["permissions"]
+    assert permissions["ask"] == ["Bash(gh pr merge *)"]
+    assert "Bash(gh pr merge *)" not in permissions["deny"]
+    assert "EnterWorktree" in permissions["deny"]
+
+
+def test_launch_stored_before_ask_tools_reads_with_none():
+    stored = '{"permission_mode": "auto", "env": {}, "deny_tools": ["Bash(rm *)"]}'
+    assert db.Launch.from_json(stored) == db.Launch("auto", {}, ["Bash(rm *)"], [])
+
+
+def test_ask_tool_option_is_stored(env):
+    import json
+
+    from typer.testing import CliRunner
+
+    from agentmgr import cli
+
+    made = CliRunner().invoke(cli.app, ["new", "--name", "asks first", "--ask-tool", "Bash(gh pr merge *)",
+                                        "--ask-tool", "mcp__mail__send", "--no-launch", "--json"])
+    assert made.exit_code == 0, made.output
+    key = json.loads(made.stdout)["key"]
+    assert db.get_launch(db.connect(), key).ask_tools == ["Bash(gh pr merge *)", "mcp__mail__send"]
 
 
 def test_launch_settings_survive_resume(env, monkeypatch):
@@ -98,7 +130,7 @@ def test_launch_settings_survive_resume(env, monkeypatch):
 
     ws = make("resumed")
     conn = db.connect()
-    db.set_launch(conn, ws.key, db.Launch("auto", {"AWS_PROFILE": "readonly-bot"}, []))
+    db.set_launch(conn, ws.key, db.Launch("auto", {"AWS_PROFILE": "readonly-bot"}, [], []))
     started = []
     monkeypatch.setattr(ws_mod, "session_alive", lambda _ws: False)
     monkeypatch.setattr(ws_mod, "_check_session_tools", lambda: None)
@@ -251,7 +283,7 @@ def test_task_file_needs_name(env, tmp_path):
 
 
 def test_launch_settings_are_stored(env):
-    launch = db.Launch("auto", {"AWS_PROFILE": "bot"}, ["Bash(rm *)"])
+    launch = db.Launch("auto", {"AWS_PROFILE": "bot"}, ["Bash(rm *)"], ["Bash(gh pr merge *)"])
     ws = ws_mod.new(launch=False, name="with launch", launch_settings=launch)
     assert db.get_launch(db.connect(), ws.key) == launch
 
@@ -286,7 +318,7 @@ def test_repeat_call_for_a_held_id_needs_no_session_tools(env, monkeypatch):
 
 def test_failed_create_after_extra_row_rolls_back(env):
     with pytest.raises(ws_mod.WorkstreamError):
-        ws_mod.new(launch=False, name="bad branch", external_id="acme:z", launch_settings=db.Launch("auto", {}, []),
+        ws_mod.new(launch=False, name="bad branch", external_id="acme:z", launch_settings=db.Launch("auto", {}, [], []),
                    repo_queries=["web@no-such-branch"])
     conn = db.connect()
     assert db.find_by_external_id(conn, "acme:z") is None
@@ -391,14 +423,15 @@ def test_ls_json_has_external_id(env, monkeypatch):
     runner, ws, _ = _find_setup(env)
     from agentmgr import cli
 
-    ws_mod.new(launch=False, name="no ids", launch_settings=db.Launch("plan", {"AWS_PROFILE": "bot"}, ["Bash(x)"]))
+    launch = db.Launch("plan", {"AWS_PROFILE": "bot"}, ["Bash(x)"], ["Bash(y)"])
+    ws_mod.new(launch=False, name="no ids", launch_settings=launch)
     ws_mod.set_(ws.key, external_id="linear:ACME-4")
     rows = {r["key"]: r for r in json.loads(runner.invoke(cli.app, ["ls", "--json"]).stdout)}
     assert rows["WS-1"]["external_ids"] == ["github:acme/web#12", "linear:ACME-4"]
     assert rows["WS-1"]["launch"] is None
     assert rows["WS-2"]["external_ids"] == []
     assert rows["WS-2"]["launch"] == {"permission_mode": "plan", "env": {"AWS_PROFILE": "bot"},
-                                      "deny_tools": ["Bash(x)"]}
+                                      "deny_tools": ["Bash(x)"], "ask_tools": ["Bash(y)"]}
     assert "external_id" not in rows["WS-1"]
 
 
@@ -535,7 +568,8 @@ def test_adopt_rejects_launch_flags(env):
 
     from agentmgr import cli
 
-    for extra in (["--deny-tool", "Bash(rm *)"], ["--env", "A=b"], ["--permission-mode", "auto"]):
+    for extra in (["--deny-tool", "Bash(rm *)"], ["--ask-tool", "Bash(rm *)"], ["--env", "A=b"],
+                  ["--permission-mode", "auto"]):
         result = CliRunner().invoke(cli.app, ["new", "--name", "a b", "--repo", "web", "--adopt", "--yes", *extra])
         assert result.exit_code == 1 and "--adopt cannot be combined" in result.stderr
     assert db.list_workstreams(db.connect()) == []
@@ -605,7 +639,7 @@ def test_permission_mode_is_checked_before_anything_is_made(env):
     assert bad.exit_code == 2 and "acceptEdits" in bad.output
     assert db.list_workstreams(db.connect()) == []
     with pytest.raises(ws_mod.WorkstreamError, match="not one of"):
-        ws_mod.new(launch=False, name="a b", launch_settings=db.Launch("yolo", {}, []))
+        ws_mod.new(launch=False, name="a b", launch_settings=db.Launch("yolo", {}, [], []))
     assert db.list_workstreams(db.connect()) == [] and not env.workstreams.exists()
     for mode in ws_mod.PERMISSION_MODES:
         made = runner.invoke(cli.app, ["new", "--name", f"mode {mode.lower()}", "--permission-mode", mode,
@@ -619,13 +653,15 @@ def test_launch_settings_are_shown_and_can_be_cleared(env):
 
     from agentmgr import cli
 
-    launch = db.Launch("auto", {"AWS_PROFILE": "bot"}, ["Bash(rm *)"])
+    launch = db.Launch("auto", {"AWS_PROFILE": "bot"}, ["Bash(rm *)"], ["Bash(gh pr merge *)"])
     ws = ws_mod.new(launch=False, name="with launch", external_id="acme:l", launch_settings=launch)
     runner = CliRunner()
     found = json.loads(runner.invoke(cli.app, ["find", "--external-id", "acme:l", "--json"]).stdout)
-    assert found["launch"] == {"permission_mode": "auto", "env": {"AWS_PROFILE": "bot"}, "deny_tools": ["Bash(rm *)"]}
+    assert found["launch"] == {"permission_mode": "auto", "env": {"AWS_PROFILE": "bot"}, "deny_tools": ["Bash(rm *)"],
+                               "ask_tools": ["Bash(gh pr merge *)"]}
     settings = ws.path / ".claude" / "settings.json"
     assert "Bash(rm *)" in json.loads(settings.read_text())["permissions"]["deny"]
+    assert json.loads(settings.read_text())["permissions"]["ask"] == ["Bash(gh pr merge *)"]
 
     cleared = runner.invoke(cli.app, ["set", ws.key, "--clear-launch"])
     assert cleared.exit_code == 0 and cleared.stdout == "WS-1: launch settings cleared\n"
@@ -638,7 +674,7 @@ def test_launch_settings_are_shown_and_can_be_cleared(env):
 
 
 def test_clear_launch_on_an_archived_workstream(env):
-    ws = ws_mod.new(launch=False, name="with launch", launch_settings=db.Launch("auto", {}, []))
+    ws = ws_mod.new(launch=False, name="with launch", launch_settings=db.Launch("auto", {}, [], []))
     ws_mod.archive(ws.key)
     ws_mod.set_(ws.key, clear_launch=True)
     assert db.get_launch(db.connect(), ws.key) == db.Launch.empty()

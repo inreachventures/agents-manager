@@ -105,6 +105,8 @@ def new(
         "--env", help="KEY=VALUE for the session's environment (repeatable)")] = None,
     deny_tool: Annotated[list[str] | None, typer.Option(
         "--deny-tool", help="Permission rule to deny (repeatable)")] = None,
+    ask_tool: Annotated[list[str] | None, typer.Option(
+        "--ask-tool", help="Permission rule that always asks the user first (repeatable)")] = None,
     json_: Annotated[bool, typer.Option(
         "--json", help="Print the result as JSON (needs --no-open when a session starts)")] = False,
 ) -> None:
@@ -114,14 +116,15 @@ def new(
         _fail("--json needs --no-open")
     if adopt and not (name and repo):
         _fail("--adopt needs --name and at least one --repo")
-    if adopt and (external_id or task_file or permission_mode or env or deny_tool or json_):
-        _fail("--adopt cannot be combined with --external-id, --task-file, --permission-mode, --env, --deny-tool "
-              "or --json")
+    if adopt and (external_id or task_file or permission_mode or env or deny_tool or ask_tool or json_):
+        _fail("--adopt cannot be combined with --external-id, --task-file, --permission-mode, --env, --deny-tool, "
+              "--ask-tool or --json")
     if adopt and any("@" in r for r in repo):
         _fail("--adopt takes each repo's branch from its checkout; give --repo NAME without @BRANCH")
     launch_settings = None
-    if permission_mode or env or deny_tool:
-        launch_settings = svc.db.Launch(permission_mode, _run(svc.parse_env, env or []), deny_tool or [])
+    if permission_mode or env or deny_tool or ask_tool:
+        launch_settings = svc.db.Launch(permission_mode, _run(svc.parse_env, env or []), deny_tool or [],
+                                        ask_tool or [])
     if adopt:
         ws = _run(svc.new, ticket=ticket, name=name, task=task, launch=False)
         typer.echo(f"created {ws.key} in {ws.folder}")
@@ -166,7 +169,7 @@ def set_cmd(
     remove_external_id: Annotated[str | None, typer.Option(
         "--remove-external-id", help="Remove one of the workstream's external ids")] = None,
     clear_launch: Annotated[bool, typer.Option(
-        "--clear-launch", help="Forget the stored permission mode, env and deny rules")] = False,
+        "--clear-launch", help="Forget the stored permission mode, env, deny and ask rules")] = False,
 ) -> None:
     """Set a workstream's 3-word name and/or ticket id, add or remove an external id, or clear its launch settings."""
     svc = _service()

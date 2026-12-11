@@ -72,6 +72,7 @@ def regenerate(conn, ws: db.Workstream, cfg: Config | None = None, pending_repos
     ws = db.get_workstream(conn, ws.key) or ws
     links = db.list_repos(conn, ws.key)
     sections, replacements = plugins.claude_md_parts(ws, links)
+    launch = db.get_launch(conn, ws.key)
     templates.write(
         ws,
         links,
@@ -82,7 +83,8 @@ def regenerate(conn, ws: db.Workstream, cfg: Config | None = None, pending_repos
         pending_repos,
         sections,
         replacements,
-        db.get_launch(conn, ws.key).deny_tools,
+        launch.deny_tools,
+        launch.ask_tools,
     )
     _update_symlink(ws, cfg)
 
