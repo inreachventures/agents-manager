@@ -157,7 +157,7 @@ object:
 started by hand. It succeeds without change if `KEY` already holds `ID`, and fails naming the holder
 if another workstream does. `wm set KEY --remove-external-id ID` removes one of its ids; removing
 an id it does not hold changes nothing and prints a note.
-`wm set KEY --clear-launch` forgets its stored permission mode, environment and deny rules. Without
+`wm set KEY --clear-launch` forgets its stored permission mode, environment, deny and ask rules. Without
 `--name` or `--ticket`, these options also work on an archived workstream. `wm ls --json` shows each
 workstream's `external_ids` and `launch` as `wm find --json` does. These two JSON outputs are the
 only place `wm` prints stored `--env` values.

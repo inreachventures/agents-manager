@@ -210,11 +210,11 @@ def settings_json(ws: Workstream, wm: str, checkouts: list[str], deny_tools: lis
     # "//" = absolute path in permission rules
     deny += [f"Edit(//{path.strip('/')}/**)" for path in checkouts]
     deny += deny_tools
+    permissions: dict[str, list[str]] = {"deny": deny}
+    if ask_tools:  # left out when empty, so workstreams without ask rules keep their settings.json as it was
+        permissions["ask"] = ask_tools
     settings = {
-        "permissions": {
-            "deny": deny,
-            "ask": ask_tools,
-        },
+        "permissions": permissions,
         "hooks": hooks,
     }
     return json.dumps(settings, indent=2) + "\n"

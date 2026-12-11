@@ -106,7 +106,15 @@ def test_ask_tools_are_written_to_settings(env):
     assert "EnterWorktree" in permissions["deny"]
 
 
-def test_launch_stored_before_ask_tools_reads_with_none():
+def test_no_ask_key_without_ask_tools(env):
+    ws = make("no ask")
+    conn = db.connect()
+    db.set_launch(conn, ws.key, db.Launch(None, {}, ["Bash(rm *)"], []))
+    ws_mod.regenerate(conn, ws)
+    assert "ask" not in json.loads((ws.path / ".claude" / "settings.json").read_text())["permissions"]
+
+
+def test_launch_stored_before_ask_tools_reads_with_no_ask_rules():
     stored = '{"permission_mode": "auto", "env": {}, "deny_tools": ["Bash(rm *)"]}'
     assert db.Launch.from_json(stored) == db.Launch("auto", {}, ["Bash(rm *)"], [])
 
