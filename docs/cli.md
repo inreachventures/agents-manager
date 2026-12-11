@@ -98,14 +98,15 @@ archived, so the same work does not get a second workstream later. To free an id
 | `--task-file PATH` | Copy the file to the new workstream's `TASK.md` before `CLAUDE.md` is generated, so the session skips intake. Needs `--name`. Without `--task`, the session's first prompt is `TASK.md is written. Start on it now.`, so it starts on the task at once. |
 | `--permission-mode MODE` | Passed to `claude --permission-mode`: one of `acceptEdits`, `auto`, `bypassPermissions`, `manual`, `dontAsk` or `plan`; any other value is a usage error. Stored with the workstream and used again by `resume` and `unarchive`. |
 | `--env KEY=VALUE` (repeatable) | Added to the session's environment and applied again on `resume`. Values are stored in plain text in `wm`'s database, so do not put secrets in them. |
-| `--deny-tool RULE` (repeatable) | Added to the workstream's `.claude/settings.json` deny rules. Deny rules hold in every permission mode. |
+| `--deny-tool RULE` (repeatable) | Added to the workstream's `.claude/settings.json` deny rules. Deny rules hold in every permission mode, and nobody can approve them, including the user when they later work in the session. |
+| `--ask-tool RULE` (repeatable) | Added to the workstream's `.claude/settings.json` ask rules. Claude Code asks before every matching call, in `auto` and `bypassPermissions` too, so an unattended session cannot run it, and a user who later works in the session can approve it. (In `dontAsk` mode Claude Code refuses a matching call instead of asking.) An unattended session that tries one waits on the prompt until someone answers, so tell it which actions to leave alone. Prefer this to `--deny-tool` for anything the user may want done once they take over, such as merging a PR. |
 | `--json` | Print `{"key", "created", "archived", "folder"}` instead of prose. Python output from plugins while the workstream is made goes to stderr. Needs `--no-open` when a session starts, so a script cannot hang on `open`. |
 
 ```bash
 wm new --name "queue stuck" --repo acme-web --repo acme-api@fix-retry \
   --external-id acme-alerts:queue-stuck@2026-12-07 --task-file brief.md \
   --permission-mode auto --env AWS_PROFILE=acme-readonly --deny-tool "Bash(rm *)" \
-  --no-open --json
+  --ask-tool "Bash(gh pr merge *)" --no-open --json
 ```
 
 The session is started with the caller's environment, so the caller's `PATH` must reach `tmux` and
@@ -118,14 +119,14 @@ command after a reboot, every later session inherits the script's environment, i
 the user opens from the dashboard or the app.
 
 `--adopt` cannot be combined with `--external-id`, `--task-file`, `--permission-mode`, `--env`,
-`--deny-tool`, `--json` or a `--repo NAME@BRANCH`.
+`--deny-tool`, `--ask-tool`, `--json` or a `--repo NAME@BRANCH`.
 
 The id is checked before anything is made and stored once the workstream row exists, so of two
 callers racing with the same id only one creates a workstream. The other is told the winner's key
 while the winner may still be attaching repos or starting its session. If the winner then fails,
 its workstream and id are removed, and the next call with that id creates the workstream afresh.
 
-The `--permission-mode`, `--env` and `--deny-tool` settings are kept until
+The `--permission-mode`, `--env`, `--deny-tool` and `--ask-tool` settings are kept until
 `wm set KEY --clear-launch` removes them; the session started after that runs with the defaults.
 
 ### `wm find`
@@ -142,7 +143,8 @@ object:
 ```json
 {"key": "WS-4", "archived": false, "folder": "/Users/you/workstreams/WS-4",
  "external_ids": ["acme-alerts:queue-stuck@2026-12-07", "github:acme/web#12"],
- "launch": {"permission_mode": "auto", "env": {"AWS_PROFILE": "acme-readonly"}, "deny_tools": ["Bash(rm *)"]}}
+ "launch": {"permission_mode": "auto", "env": {"AWS_PROFILE": "acme-readonly"}, "deny_tools": ["Bash(rm *)"],
+            "ask_tools": ["Bash(gh pr merge *)"]}}
 ```
 
 `external_ids` lists the ids in the order they were added, and is empty when there are none.
@@ -155,7 +157,7 @@ object:
 started by hand. It succeeds without change if `KEY` already holds `ID`, and fails naming the holder
 if another workstream does. `wm set KEY --remove-external-id ID` removes one of its ids; removing
 an id it does not hold changes nothing and prints a note.
-`wm set KEY --clear-launch` forgets its stored permission mode, environment and deny rules. Without
+`wm set KEY --clear-launch` forgets its stored permission mode, environment, deny and ask rules. Without
 `--name` or `--ticket`, these options also work on an archived workstream. `wm ls --json` shows each
 workstream's `external_ids` and `launch` as `wm find --json` does. These two JSON outputs are the
 only place `wm` prints stored `--env` values.
