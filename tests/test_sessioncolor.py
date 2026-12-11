@@ -10,7 +10,8 @@ import pytest
 from agentmgr import db, server, sessioncolor, tmux, workstream
 from agentmgr import workstream as ws_mod
 
-# The prompt area of real Claude Code 2.1.325 screens (tmux capture-pane -e), with a past prompt above it
+# The prompt area of real Claude Code screens (tmux capture-pane -e): 2.1.325 with a past prompt above it, and
+# 2.1.341 started with --name ("named-...")
 REAL = json.loads((Path(__file__).parent / "data" / "claude-prompts.json").read_text(encoding="utf-8"))
 E_ = "\x1b"
 RULE = f"{E_}[38;5;244m" + "─" * 40 + f"{E_}[39m"
@@ -24,10 +25,14 @@ def test_prompt_detection_on_real_claude_screens():
     text = {name: sessioncolor.prompt_text(s) for name, s in REAL.items()}
     draft = "fix the flaky test"
     assert text == {"empty": "", "empty-normal": "", "draft": draft, "draft-normal": draft, "multiline": None,
-                    "typed-command": "/color green"}
+                    "typed-command": "/color green",
+                    # 2.1.341 writes the session's --name (wm always gives one) into the rule above the prompt
+                    "named-empty": "", "named-draft": draft, "named-multiline": None,
+                    "named-typed-command": "/color green"}
     ready = {name for name, s in REAL.items() if sessioncolor.prompt_ready(s, vim=True)}
-    assert ready == {"empty"}  # not in vim normal mode, nor over a draft of one line or several
-    assert {name for name, s in REAL.items() if sessioncolor.prompt_ready(s, vim=False)} == {"empty", "empty-normal"}
+    assert ready == {"empty", "named-empty"}  # not in vim normal mode, nor over a draft of one line or several
+    assert ({name for name, s in REAL.items() if sessioncolor.prompt_ready(s, vim=False)}
+            == {"empty", "empty-normal", "named-empty"})
 
 
 def test_only_a_dim_run_that_ends_counts_as_the_placeholder():
@@ -36,6 +41,26 @@ def test_only_a_dim_run_that_ends_counts_as_the_placeholder():
     assert sessioncolor.prompt_text(screen(f"{E_}[2mno reset at all")) == "no reset at all"
     assert sessioncolor.prompt_text("Allow Bash?\n❯ 1. Yes\n  2. No") is None  # a permission prompt's choice
     assert sessioncolor.prompt_text("") is None
+
+
+def test_a_draft_that_draws_a_prompt_box_is_not_an_empty_prompt():
+    # lines pasted into a draft are indented under its first line, so a ❯ inside a draft isn't Claude's prompt
+    draft = "\n".join([f"{RULE[:-5]} demo ─{E_}[39m", f"{E_}[39m❯\xa0first", "  ──── x ─", "  ❯", RULE,
+                       f"  {E_}[38;5;246m-- INSERT --{E_}[39m"])
+    assert sessioncolor.prompt_text(draft) is None
+    assert not sessioncolor.prompt_ready(draft, vim=True)
+    # a draft that starts with an empty line, then a pasted rule: the rules around Claude's prompt start the line too
+    draft = "\n".join([f"{RULE[:-5]} demo ─{E_}[39m", f"{E_}[39m❯\xa0", "  " + "─" * 30, "  more", RULE,
+                       f"  {E_}[38;5;246m-- INSERT --{E_}[39m"])
+    assert sessioncolor.prompt_text(draft) is None
+    assert not sessioncolor.prompt_ready(draft, vim=True)
+
+
+def test_vim_insert_mode_is_read_from_the_footer_only():
+    normal = screen("", mode="")
+    assert not sessioncolor.prompt_ready(normal, vim=True)
+    assert not sessioncolor.prompt_ready("the footer shows -- INSERT -- here\n" + normal, vim=True)
+    assert sessioncolor.prompt_ready(screen(""), vim=True)
 
 
 def test_vim_keys_when_set_or_unreadable(env):
