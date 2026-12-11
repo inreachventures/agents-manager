@@ -93,37 +93,53 @@ def _plain(line: str) -> str:
     return ANSI.sub("", line).replace("\xa0", " ").strip()
 
 
-def _rule(plain: str) -> bool:
-    return bool(plain) and set(plain) == {RULE}
+def _unindented(line: str) -> str:
+    """`line` without escapes or trailing space. Leading space is kept: Claude's prompt and the rules around it start
+    the line, while a draft's later lines are indented, so nothing typed or pasted into a draft can pass for them."""
+    return ANSI.sub("", line).replace("\xa0", " ").rstrip()
 
 
-def _top_rule(plain: str) -> bool:
+def _rule(line: str) -> bool:
+    return bool(line) and set(line) == {RULE}
+
+
+def _top_rule(line: str) -> bool:
     """The rule above the prompt. Claude writes the session's name into it ("──── WS-3 ─") when started with --name,
     as wm starts every session."""
-    return plain.startswith(RULE) and plain.endswith(RULE)
+    return line.startswith(RULE) and line.endswith(RULE)
+
+
+def _prompt_row(lines: list[str]) -> int | None:
+    """The index of Claude's one-line prompt in `lines`: the last line starting with ❯ between two rules. A draft over
+    several lines has no rule right under its first line, so it has none."""
+    bare = [_unindented(line) for line in lines]
+    for i in range(len(lines) - 2, 0, -1):
+        if bare[i].startswith(PROMPT) and _top_rule(bare[i - 1]):
+            return i if _rule(bare[i + 1]) else None
+    return None
 
 
 def prompt_text(screen: str) -> str | None:
     """What is typed at Claude's prompt in `screen` (tmux.capture), its dim placeholder left out; None when no
-    one-line prompt shows. The prompt is the last line starting with ❯ between two rules (see _top_rule): a draft
-    over several lines has no rule right under its first line, so it's never taken for an empty prompt, and its
-    later lines are indented, so a ❯ in them (a pasted prompt box) isn't taken for Claude's, which starts the line."""
+    one-line prompt shows."""
     lines = screen.splitlines()
-    plain = [_plain(line) for line in lines]
-    for i in range(len(lines) - 2, 0, -1):
-        if ANSI.sub("", lines[i]).startswith(PROMPT) and _top_rule(plain[i - 1]):
-            if not _rule(plain[i + 1]):
-                return None
-            return _plain(DIM.sub("", lines[i])).removeprefix(PROMPT).strip()
-    return None
+    i = _prompt_row(lines)
+    return None if i is None else _typed(lines[i])
+
+
+def _typed(prompt_line: str) -> str:
+    return _plain(DIM.sub("", prompt_line)).removeprefix(PROMPT).strip()
 
 
 def prompt_ready(screen: str, vim: bool) -> bool:
     """Claude waits at an empty prompt in `screen`, where typing a command can't mix with a message you've started.
-    With vim keys, only in insert mode (shown as "-- INSERT --"): in normal mode keys are commands."""
-    if prompt_text(screen) != "":
+    With vim keys, only in insert mode, shown as "-- INSERT --" in the footer under the prompt (the same words higher
+    up are just text): in normal mode keys are commands."""
+    lines = screen.splitlines()
+    i = _prompt_row(lines)
+    if i is None or _typed(lines[i]) != "":
         return False
-    return not vim or any("-- INSERT --" in _plain(line) for line in screen.splitlines())
+    return not vim or any("-- INSERT --" in _plain(line) for line in lines[i + 2:])
 
 
 def vim_keys() -> bool:

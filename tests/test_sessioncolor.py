@@ -27,7 +27,8 @@ def test_prompt_detection_on_real_claude_screens():
     assert text == {"empty": "", "empty-normal": "", "draft": draft, "draft-normal": draft, "multiline": None,
                     "typed-command": "/color green",
                     # 2.1.341 writes the session's --name (wm always gives one) into the rule above the prompt
-                    "named-empty": "", "named-draft": draft, "named-multiline": None}
+                    "named-empty": "", "named-draft": draft, "named-multiline": None,
+                    "named-typed-command": "/color green"}
     ready = {name for name, s in REAL.items() if sessioncolor.prompt_ready(s, vim=True)}
     assert ready == {"empty", "named-empty"}  # not in vim normal mode, nor over a draft of one line or several
     assert ({name for name, s in REAL.items() if sessioncolor.prompt_ready(s, vim=False)}
@@ -48,6 +49,18 @@ def test_a_draft_that_draws_a_prompt_box_is_not_an_empty_prompt():
                        f"  {E_}[38;5;246m-- INSERT --{E_}[39m"])
     assert sessioncolor.prompt_text(draft) is None
     assert not sessioncolor.prompt_ready(draft, vim=True)
+    # a draft that starts with an empty line, then a pasted rule: the rules around Claude's prompt start the line too
+    draft = "\n".join([f"{RULE[:-5]} demo ─{E_}[39m", f"{E_}[39m❯\xa0", "  " + "─" * 30, "  more", RULE,
+                       f"  {E_}[38;5;246m-- INSERT --{E_}[39m"])
+    assert sessioncolor.prompt_text(draft) is None
+    assert not sessioncolor.prompt_ready(draft, vim=True)
+
+
+def test_vim_insert_mode_is_read_from_the_footer_only():
+    normal = screen("", mode="")
+    assert not sessioncolor.prompt_ready(normal, vim=True)
+    assert not sessioncolor.prompt_ready("the footer shows -- INSERT -- here\n" + normal, vim=True)
+    assert sessioncolor.prompt_ready(screen(""), vim=True)
 
 
 def test_vim_keys_when_set_or_unreadable(env):
