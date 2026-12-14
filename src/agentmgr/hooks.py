@@ -346,7 +346,9 @@ def _take_over(conn, ws: db.Workstream, prompt: str) -> str | None:
     from . import workstream  # here, not at the top: it pulls in rapidfuzz, and every tool call runs a hook
 
     try:
-        return workstream.TAKEN_OVER_NOTE if workstream.take_over(conn, ws, prompt) else None
+        with _plugin_output():  # regenerating runs plugins' CLAUDE.md handlers
+            taken_over = workstream.take_over(conn, ws, prompt)
+        return workstream.TAKEN_OVER_NOTE if taken_over else None
     except Exception as e:  # noqa: BLE001 - never break the prompt; the rules stay until the next one
         _log(f"UserPromptSubmit: takeover: {type(e).__name__}: {e}")
         return None

@@ -845,3 +845,33 @@ def test_asks_until_takeover_option_is_stored_and_shown(env):
 def test_launch_stored_before_takeover_reads_as_asks_that_stay():
     stored = '{"permission_mode": "auto", "env": {}, "deny_tools": [], "ask_tools": ["Bash(y)"]}'
     assert db.Launch.from_json(stored) == db.Launch("auto", {}, [], ["Bash(y)"], False, None)
+
+
+def test_a_failed_takeover_is_tried_again_on_the_next_prompt(env, monkeypatch, capsys):
+    ws = _until_takeover("retried")
+    real = ws_mod.regenerate
+
+    def broken(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(ws_mod, "regenerate", broken)
+    assert _prompt(monkeypatch, capsys, ws, "ok") == {}
+    assert _settings(ws)["ask"] == ASKS
+    assert db.get_launch(db.connect(), ws.key).asks_until_takeover
+    monkeypatch.setattr(ws_mod, "regenerate", real)
+    out = _prompt(monkeypatch, capsys, ws, "ok again")
+    assert "user has joined this session" in out["hookSpecificOutput"]["additionalContext"]
+    assert "ask" not in _settings(ws)
+
+
+def test_plugin_output_during_takeover_stays_off_the_hook_output(env, monkeypatch, capsys):
+    ws = _until_takeover("noisy plugin")
+    real = ws_mod.regenerate
+
+    def noisy(*a, **k):
+        print("plugin noise")
+        return real(*a, **k)
+
+    monkeypatch.setattr(ws_mod, "regenerate", noisy)
+    out = _prompt(monkeypatch, capsys, ws, "ok")  # json.loads fails if the noise reached stdout
+    assert "user has joined this session" in out["hookSpecificOutput"]["additionalContext"]

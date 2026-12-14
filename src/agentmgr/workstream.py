@@ -364,7 +364,11 @@ def take_over(conn, ws: db.Workstream, prompt: str) -> bool:
     if launch.start_prompt is not None and prompt.strip() == launch.start_prompt.strip():
         return False
     db.set_launch(conn, ws.key, replace(launch, ask_tools=[], asks_until_takeover=False, start_prompt=None))
-    regenerate(conn, ws)
+    try:
+        regenerate(conn, ws)
+    except BaseException:
+        db.set_launch(conn, ws.key, launch)  # settings.json still asks: the next prompt tries again
+        raise
     return True
 
 
