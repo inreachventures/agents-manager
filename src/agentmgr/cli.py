@@ -107,6 +107,9 @@ def new(
         "--deny-tool", help="Permission rule to deny (repeatable)")] = None,
     ask_tool: Annotated[list[str] | None, typer.Option(
         "--ask-tool", help="Permission rule that always asks the user first (repeatable)")] = None,
+    asks_until_takeover: Annotated[bool, typer.Option(
+        "--asks-until-takeover",
+        help="Drop the --ask-tool rules once the user takes the session over (sends their first prompt)")] = False,
     json_: Annotated[bool, typer.Option(
         "--json", help="Print the result as JSON (needs --no-open when a session starts)")] = False,
 ) -> None:
@@ -116,15 +119,17 @@ def new(
         _fail("--json needs --no-open")
     if adopt and not (name and repo):
         _fail("--adopt needs --name and at least one --repo")
+    if asks_until_takeover and not ask_tool:
+        _fail("--asks-until-takeover needs at least one --ask-tool")
     if adopt and (external_id or task_file or permission_mode or env or deny_tool or ask_tool or json_):
         _fail("--adopt cannot be combined with --external-id, --task-file, --permission-mode, --env, --deny-tool, "
-              "--ask-tool or --json")
+              "--ask-tool, --asks-until-takeover or --json")
     if adopt and any("@" in r for r in repo):
         _fail("--adopt takes each repo's branch from its checkout; give --repo NAME without @BRANCH")
     launch_settings = None
     if permission_mode or env or deny_tool or ask_tool:
         launch_settings = svc.db.Launch(permission_mode, _run(svc.parse_env, env or []), deny_tool or [],
-                                        ask_tool or [])
+                                        ask_tool or [], asks_until_takeover, None)
     if adopt:
         ws = _run(svc.new, ticket=ticket, name=name, task=task, launch=False)
         typer.echo(f"created {ws.key} in {ws.folder}")

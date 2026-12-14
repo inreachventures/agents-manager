@@ -10,7 +10,7 @@ import shutil
 import sys
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import claudetrust, db, gitops, naming, plugins, repos, templates, tmux
@@ -226,6 +226,11 @@ def new(ticket: str | None = None, name: str | None = None, repo_queries: list[s
             _on_branch(conn, repo.name, branch, external_id)
 
     task_text = _read_task_file(task_file) if task_file else None
+    start_prompt = task or (TASK_FILE_PROMPT if task_file else None)
+    if launch_settings and launch_settings.asks_until_takeover:
+        if not launch_settings.ask_tools:
+            raise WorkstreamError("--asks-until-takeover needs at least one --ask-tool")
+        launch_settings = replace(launch_settings, start_prompt=start_prompt)
     if launch:
         _check_session_tools()  # before anything is made for a session that can't start
     cfg.workstreams_dir.mkdir(parents=True, exist_ok=True)
@@ -284,7 +289,7 @@ def new(ticket: str | None = None, name: str | None = None, repo_queries: list[s
             pending = []
         regenerate(conn, ws, cfg, pending_repos=pending)
         if launch:
-            start_session(ws, initial_prompt=task or (TASK_FILE_PROMPT if task_file else None))
+            start_session(ws, initial_prompt=start_prompt)
     except BaseException:
         _rollback_new(conn, ws)
         raise
@@ -340,6 +345,27 @@ def new_example() -> db.Workstream | None:
     (ws.path / templates.TASK_FILE).write_text(EXAMPLE_TASK)
     regenerate(conn, ws)  # CLAUDE.md imports TASK.md now
     return ws
+
+
+# ---------------------------------------------------------------------------- takeover
+
+
+TAKEN_OVER_NOTE = ("[wm] The user has joined this session, so the ask rules the workstream was started with "
+                   "(`permissions.ask` in .claude/settings.json) are gone. Work with the user as in any workstream.")
+
+
+def take_over(conn, ws: db.Workstream, prompt: str) -> bool:
+    """A prompt reached the session. If its ask rules last only until takeover and this is not the prompt wm started
+    the session with, the user has taken over: drop the ask rules, from settings.json now and from every later
+    regeneration. True when that happened."""
+    launch = db.get_launch(conn, ws.key)
+    if not launch.asks_until_takeover:
+        return False
+    if launch.start_prompt is not None and prompt.strip() == launch.start_prompt.strip():
+        return False
+    db.set_launch(conn, ws.key, replace(launch, ask_tools=[], asks_until_takeover=False, start_prompt=None))
+    regenerate(conn, ws)
+    return True
 
 
 # ---------------------------------------------------------------------------- set
