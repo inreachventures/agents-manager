@@ -355,9 +355,9 @@ TAKEN_OVER_NOTE = ("[wm] The user has joined this session, so the ask rules the 
 
 
 def take_over(conn, ws: db.Workstream, prompt: str) -> bool:
-    """A prompt reached the session. If its ask rules last only until takeover and this is not the prompt wm started
-    the session with, the user has taken over: drop the ask rules, from settings.json now and from every later
-    regeneration. True when that happened."""
+    """The user typed a prompt into the session. If its ask rules last only until takeover and this is not the prompt
+    wm started the session with, the user has taken over: drop the ask rules, from settings.json now and from every
+    later regeneration. True when that happened."""
     launch = db.get_launch(conn, ws.key)
     if not launch.asks_until_takeover:
         return False

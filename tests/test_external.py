@@ -875,3 +875,22 @@ def test_plugin_output_during_takeover_stays_off_the_hook_output(env, monkeypatc
     monkeypatch.setattr(ws_mod, "regenerate", noisy)
     out = _prompt(monkeypatch, capsys, ws, "ok")  # json.loads fails if the noise reached stdout
     assert "user has joined this session" in out["hookSpecificOutput"]["additionalContext"]
+
+
+def test_a_background_task_reporting_back_is_not_a_takeover(env, monkeypatch, capsys):
+    ws = _until_takeover("unattended")
+    _prompt(monkeypatch, capsys, ws, "eng-agent opened this workstream. Start now.")
+    notice = "<task-notification> <task-id>b7de</task-id> <status>completed</status></task-notification>"
+    assert _prompt(monkeypatch, capsys, ws, notice) == {}
+    assert _settings(ws)["ask"] == ASKS
+    assert db.get_launch(db.connect(), ws.key).asks_until_takeover
+    pasted = '<pasted_content id="a1">\nTraceback\n</pasted_content id="a1">\nwhy?'
+    out = _prompt(monkeypatch, capsys, ws, pasted)  # a paste the user sends is their message
+    assert "user has joined this session" in out["hookSpecificOutput"]["additionalContext"]
+    assert "ask" not in _settings(ws)
+
+
+def test_a_broken_launch_row_never_breaks_the_prompt(env, monkeypatch, capsys):
+    ws = _until_takeover("broken row")
+    db.connect().execute("UPDATE ws_extra SET launch = '{not json' WHERE ws_key = ?", (ws.key,))
+    assert _prompt(monkeypatch, capsys, ws, "ok") == {}

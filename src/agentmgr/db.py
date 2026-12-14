@@ -145,8 +145,8 @@ class Workstream:
 
 @dataclass
 class Launch:
-    """`asks_until_takeover`: the ask rules hold only until the user takes the session over (the first prompt that
-    is not `start_prompt`, the one wm started the session with); then they are dropped."""
+    """`asks_until_takeover`: the ask rules hold only until the user takes the session over (the first prompt typed
+    into it that is not `start_prompt`, the one wm started the session with); then they are dropped."""
     permission_mode: str | None
     env: dict[str, str]
     deny_tools: list[str]

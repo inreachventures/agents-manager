@@ -340,12 +340,14 @@ def _status(conn, ws: db.Workstream, event: str, payload: dict, result: HookResu
 
 
 def _take_over(conn, ws: db.Workstream, prompt: str) -> str | None:
-    """The note for Claude when this prompt is the user taking the session over (`wm new --asks-until-takeover`)."""
-    if not db.get_launch(conn, ws.key).asks_until_takeover:
-        return None  # the common case, without importing workstream
-    from . import workstream  # here, not at the top: it pulls in rapidfuzz, and every tool call runs a hook
-
+    """The note for Claude when this prompt is the user taking the session over (`wm new --asks-until-takeover`).
+    Only a prompt someone typed counts: a turn Claude Code sends on its own, such as a background task reporting
+    back, arrives while the session is still unattended."""
     try:
+        if not typed_text(prompt) or not db.get_launch(conn, ws.key).asks_until_takeover:
+            return None  # the common case, without importing workstream
+        from . import workstream  # here, not at the top: it pulls in rapidfuzz, and every tool call runs a hook
+
         with _plugin_output():  # regenerating runs plugins' CLAUDE.md handlers
             taken_over = workstream.take_over(conn, ws, prompt)
         return workstream.TAKEN_OVER_NOTE if taken_over else None
