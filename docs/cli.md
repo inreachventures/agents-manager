@@ -100,6 +100,7 @@ archived, so the same work does not get a second workstream later. To free an id
 | `--env KEY=VALUE` (repeatable) | Added to the session's environment and applied again on `resume`. Values are stored in plain text in `wm`'s database, so do not put secrets in them. |
 | `--deny-tool RULE` (repeatable) | Added to the workstream's `.claude/settings.json` deny rules. Deny rules hold in every permission mode, and nobody can approve them, including the user when they later work in the session. |
 | `--ask-tool RULE` (repeatable) | Added to the workstream's `.claude/settings.json` ask rules. Claude Code asks before every matching call, in `auto` and `bypassPermissions` too, so an unattended session cannot run it, and a user who later works in the session can approve it. (In `dontAsk` mode Claude Code refuses a matching call instead of asking.) An unattended session that tries one waits on the prompt until someone answers, so tell it which actions to leave alone. Prefer this to `--deny-tool` for anything the user may want done once they take over, such as merging a PR. |
+| `--asks-until-takeover` | The `--ask-tool` rules hold only until the user takes the session over: the first prompt typed into it other than the one `wm` started it with. Turns Claude Code sends on its own, such as a background task reporting back, don't count. `wm` then removes them from the workstream's `.claude/settings.json`, which the running session reloads, and they do not come back on `resume`. The permission mode, environment and deny rules stay. Use it when the ask rules are there only to keep the unattended session off some actions, so the user is not asked before each one once they are working in it. Needs at least one `--ask-tool`. |
 | `--json` | Print `{"key", "created", "archived", "folder"}` instead of prose. Python output from plugins while the workstream is made goes to stderr. Needs `--no-open` when a session starts, so a script cannot hang on `open`. |
 
 ```bash
@@ -119,7 +120,7 @@ command after a reboot, every later session inherits the script's environment, i
 the user opens from the dashboard or the app.
 
 `--adopt` cannot be combined with `--external-id`, `--task-file`, `--permission-mode`, `--env`,
-`--deny-tool`, `--ask-tool`, `--json` or a `--repo NAME@BRANCH`.
+`--deny-tool`, `--ask-tool`, `--asks-until-takeover`, `--json` or a `--repo NAME@BRANCH`.
 
 The id is checked before anything is made and stored once the workstream row exists, so of two
 callers racing with the same id only one creates a workstream. The other is told the winner's key
@@ -128,6 +129,7 @@ its workstream and id are removed, and the next call with that id creates the wo
 
 The `--permission-mode`, `--env`, `--deny-tool` and `--ask-tool` settings are kept until
 `wm set KEY --clear-launch` removes them; the session started after that runs with the defaults.
+With `--asks-until-takeover`, the ask rules alone go when the user takes over.
 
 ### `wm find`
 
@@ -144,7 +146,7 @@ object:
 {"key": "WS-4", "archived": false, "folder": "/Users/you/workstreams/WS-4",
  "external_ids": ["acme-alerts:queue-stuck@2026-12-07", "github:acme/web#12"],
  "launch": {"permission_mode": "auto", "env": {"AWS_PROFILE": "acme-readonly"}, "deny_tools": ["Bash(rm *)"],
-            "ask_tools": ["Bash(gh pr merge *)"]}}
+            "ask_tools": ["Bash(gh pr merge *)"], "asks_until_takeover": false}}
 ```
 
 `external_ids` lists the ids in the order they were added, and is empty when there are none.

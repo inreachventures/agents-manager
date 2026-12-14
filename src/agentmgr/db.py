@@ -145,21 +145,25 @@ class Workstream:
 
 @dataclass
 class Launch:
+    """`asks_until_takeover`: the ask rules hold only until the user takes the session over (the first prompt typed
+    into it that is not `start_prompt`, the one wm started the session with); then they are dropped."""
     permission_mode: str | None
     env: dict[str, str]
     deny_tools: list[str]
     ask_tools: list[str]
+    asks_until_takeover: bool
+    start_prompt: str | None
 
     @classmethod
     def empty(cls) -> Launch:
-        return cls(None, {}, [], [])
+        return cls(None, {}, [], [], False, None)
 
     def _fields(self) -> dict:
         return {"permission_mode": self.permission_mode, "env": self.env, "deny_tools": self.deny_tools,
-                "ask_tools": self.ask_tools}
+                "ask_tools": self.ask_tools, "asks_until_takeover": self.asks_until_takeover}
 
     def to_json(self) -> str:
-        return json.dumps(self._fields())
+        return json.dumps({**self._fields(), "start_prompt": self.start_prompt})
 
     def to_dict(self) -> dict | None:
         """None when nothing is set, as for a workstream that never had launch settings."""
@@ -173,7 +177,7 @@ class Launch:
             return cls.empty()
         data = json.loads(text)
         return cls(data.get("permission_mode"), dict(data.get("env") or {}), list(data.get("deny_tools") or []),
-                   list(data.get("ask_tools") or []))
+                   list(data.get("ask_tools") or []), bool(data.get("asks_until_takeover")), data.get("start_prompt"))
 
 
 class ExternalIdTaken(Exception):

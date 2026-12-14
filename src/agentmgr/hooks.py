@@ -339,6 +339,23 @@ def _status(conn, ws: db.Workstream, event: str, payload: dict, result: HookResu
     return None
 
 
+def _take_over(conn, ws: db.Workstream, prompt: str) -> str | None:
+    """The note for Claude when this prompt is the user taking the session over (`wm new --asks-until-takeover`).
+    Only a prompt someone typed counts: a turn Claude Code sends on its own, such as a background task reporting
+    back, arrives while the session is still unattended."""
+    try:
+        if not typed_text(prompt) or not db.get_launch(conn, ws.key).asks_until_takeover:
+            return None  # the common case, without importing workstream
+        from . import workstream  # here, not at the top: it pulls in rapidfuzz, and every tool call runs a hook
+
+        with _plugin_output():  # regenerating runs plugins' CLAUDE.md handlers
+            taken_over = workstream.take_over(conn, ws, prompt)
+        return workstream.TAKEN_OVER_NOTE if taken_over else None
+    except Exception as e:  # noqa: BLE001 - never break the prompt; the rules stay until the next one
+        _log(f"UserPromptSubmit: takeover: {type(e).__name__}: {e}")
+        return None
+
+
 def _output(event: str, result: HookResult, text: str | None) -> None:
     """One output in Claude Code's shape for the event."""
     if event == "SessionStart":
@@ -378,6 +395,8 @@ def dispatch(event: str, payload: dict) -> None:
         _log(f"{event}: plugins: {type(e).__name__}: {e}")
         results = []
     result = merge(results)
+    if event == "UserPromptSubmit" and not aux and (note := _take_over(conn, ws, payload.get("prompt") or "")):
+        result.context = "\n\n".join(c for c in (result.context, note) if c)
     text = None if aux else _status(conn, ws, event, payload, result)
     _output(event, result, text)
 

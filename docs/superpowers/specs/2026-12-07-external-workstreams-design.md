@@ -116,12 +116,14 @@ wm new --name "queue stuck org" --repo api --repo worker@fix-retry \
 | `--env KEY=VALUE` (repeatable) | Added to the session's environment. Stored and re-applied on `resume`. Not for secrets: values are stored in wm's database in plain text, and the docs say so. |
 | `--deny-tool RULE` (repeatable) | Added to the workstream's `.claude/settings.json` `permissions.deny`, next to wm's own deny rules. Deny rules hold in every permission mode, so this is how a caller makes "never do X" binding instead of advisory. Nobody can approve a denied call, including the user once they take the session over. |
 | `--ask-tool RULE` (repeatable) | Added to `permissions.ask`. Claude Code asks before every matching call, in `auto` and `bypassPermissions` too (`dontAsk` refuses it instead), so the unattended session cannot run it but the user can approve it once they take over. An unattended session that tries one waits on the prompt, so the caller's task should tell it to leave those actions alone. This is the right choice for actions the user means to do themselves at the end, such as merging the PR or sending the email. |
+| `--asks-until-takeover` | The `--ask-tool` rules last only until the user takes the session over, which is the first prompt typed into the session other than the one wm started it with (`--task`, or the `--task-file` prompt). Turns Claude Code injects itself (`<task-notification>` when a background task or subagent finishes) arrive while the session is still unattended, so they don't count: the same rule as `hooks.typed_text`. The `UserPromptSubmit` hook then drops them from the stored settings and rewrites `settings.json`, which a running Claude Code session reloads; the permission mode, env and deny rules stay. For a caller whose ask rules only keep the unattended session off actions, and whose user should not be asked for each one once they are working in it. Without it the ask rules stay for the workstream's life. Needs at least one `--ask-tool`. |
 | `--json` | Print `{"key", "created", "archived", "folder"}` instead of prose. Requires `--no-open`, so a script can't hang on `open`. |
 
 Exit codes: 0 for created or already-exists (the caller's request is satisfied either way); non-zero
 only for a real failure, with the existing rollback.
 
-The stored settings (`permission_mode`, `env`, `deny_tools`, `ask_tools`) live in one new nullable JSON column,
+The stored settings (`permission_mode`, `env`, `deny_tools`, `ask_tools`, `asks_until_takeover`, and the
+`start_prompt` that the takeover check compares against) live in one new nullable JSON column,
 `workstreams.launch`, so later options don't need a migration each. `regenerate()` reads `deny_tools` and
 `ask_tools` when writing `settings.json`, so the rules survive template changes.
 
