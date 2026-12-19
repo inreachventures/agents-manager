@@ -373,6 +373,25 @@ def take_over(conn, ws: db.Workstream, prompt: str) -> bool:
 # ---------------------------------------------------------------------------- set
 
 
+def comment(key: str, body: str) -> str:
+    """Post `body` on the GitHub issue that started the workstream: the first `github:<owner>/<repo>#<n>` id it holds.
+    The target comes from the database and never from the caller. Returns what `gh` printed (the comment's URL)."""
+    from . import gh, holds
+
+    if not body.strip():
+        raise WorkstreamError("the comment is empty")
+    conn = _conn()
+    ws = require(conn, key)
+    ref = next((i for i in db.get_external_ids(conn, ws.key) if holds.parse_issue_id(i)), None)
+    if ref is None:
+        raise WorkstreamError(f"workstream {ws.key} holds no GitHub issue id")
+    repo, number = holds.parse_issue_id(ref)  # type: ignore[misc]
+    proc = gh.run(["issue", "comment", str(number), "--repo", repo, "--body-file", "-"], stdin=body)
+    if proc.returncode != 0:
+        raise WorkstreamError(f"gh could not comment on {ref}: {(proc.stderr or proc.stdout).strip()}")
+    return proc.stdout.strip()
+
+
 def set_(key: str, name: str | None = None, ticket: str | None = None, external_id: str | None = None,
          remove_external_id: str | None = None, clear_launch: bool = False) -> tuple[db.Workstream, list[str]]:
     """Set name and/or ticket, add or remove an external id, clear the launch settings. Returns (workstream, notes).

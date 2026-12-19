@@ -192,6 +192,27 @@ def set_cmd(
 
 
 @app.command()
+def comment(
+    key: str,
+    body: Annotated[str | None, typer.Option("--body", "-b", help="The comment text")] = None,
+    body_file: Annotated[Path | None, typer.Option(
+        "--body-file", "-F", help="Read the comment text from this file, or - for standard input")] = None,
+) -> None:
+    """Comment on the GitHub issue that started this workstream (its first `github:` external id)."""
+    if (body is None) == (body_file is None):
+        _fail("give exactly one of --body and --body-file")
+    if body is None:
+        try:
+            text = sys.stdin.read() if str(body_file) == "-" else body_file.read_text()  # type: ignore[union-attr]
+        except OSError as e:
+            _fail(f"cannot read {body_file}: {e}")
+    else:
+        text = body
+    url = _run(_service().comment, key, text)
+    typer.echo(url or "commented")
+
+
+@app.command()
 def find(
     external_id: Annotated[str | None, typer.Option(
         "--external-id", help="One of the ids given to `wm new`/`wm set`")] = None,

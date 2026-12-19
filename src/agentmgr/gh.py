@@ -244,3 +244,8 @@ def describe(pr: db.PR | None) -> str:
         elif pr.review == "CHANGES_REQUESTED":
             extra.append("changes requested")
     return " ".join(p for p in [f"PR #{pr.number} {label}", *extra] if p)
+
+
+def run(args: list[str], stdin: str | None = None) -> subprocess.CompletedProcess:
+    """Run `gh` with these arguments. The one place wm shells out to `gh` to write; tests replace it."""
+    return subprocess.run(["gh", *args], input=stdin, capture_output=True, text=True, timeout=60, check=False)
