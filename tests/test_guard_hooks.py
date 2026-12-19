@@ -334,3 +334,33 @@ def test_wm_comment_is_pre_approved(env):
     ws = ws_mod.new(launch=False, name="x")
     assert f"Bash(wm comment {ws.key} *)" in templates.allowed_tools(ws, Path("/m"), [])
 
+
+
+HELD_SETS = [
+    "wm set WS-1 --external-id github:x/y#1",
+    "wm set WS-1 --remove-external-id=github:a/b#3",
+    "wm set WS-1 --clear-launch",
+    "wm set WS-1 --name x && wm set WS-1 --clear-launch",
+    "wm set WS-1 --external-id=github:x/y#1 && wm comment WS-1 --body x",
+]
+
+
+@pytest.mark.parametrize("cmd", HELD_SETS)
+def test_wm_set_that_changes_the_session_waits_for_takeover(ctx, cmd):
+    ctx.unattended = True
+    assert "takes over" in guard.check_bash(cmd, ctx)
+    ctx.unattended = False
+    assert guard.check_bash(cmd, ctx) is None
+
+
+def test_wm_set_name_and_ticket_stay_allowed_unattended(ctx):
+    ctx.unattended = True
+    assert guard.check_bash('wm set WS-1 --name "a b c" --ticket ENG-1', ctx) is None
+
+
+def test_context_unattended_follows_the_launch(env):
+    ws = ws_mod.new(launch=False, name="x")
+    conn = db.connect()
+    assert hooks._context(conn, ws, {}, []).unattended is False
+    db.set_launch(conn, ws.key, db.Launch(None, {}, [], ["mcp__*"], True, None))
+    assert hooks._context(conn, ws, {}, []).unattended is True
