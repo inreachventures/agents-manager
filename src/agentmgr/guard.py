@@ -26,6 +26,7 @@ class Context:
     writable: list[Path] = field(default_factory=list)  # also editable: shared memory, session scratchpad
     repos: list[Path] = field(default_factory=list)  # single repos outside the code roots, read-only like them
     protected: list[tuple[str, Path]] = field(default_factory=list)  # (plugin, `.wm/<plugin>`): its wm commands only
+    unattended: bool = False  # the ask rules still hold: the user has not taken the session over
 
 
 def _within(path: Path, root: Path) -> bool:
@@ -153,7 +154,21 @@ def _check_wm_comment(seg: list[str], ctx: Context) -> str | None:
     """`wm comment` posts to the issue of the workstream it names; a session may name only its own, and the key must
     come first so no option value can stand in for it."""
     if seg[1:2] == ["comment"] and (len(seg) < 3 or seg[2].upper() != ctx.ws_key.upper()):
-        return f"Blocked: this session may comment only on its own issue: `wm comment {ctx.ws_key} --body-file <path>`."
+        return (f"Blocked: this session may comment only on its own issue: `wm comment {ctx.ws_key} --body-file "
+                "<path>`, with the key right after `comment`.")
+    return None
+
+
+SET_HELD_OPTIONS = ("--external-id", "--remove-external-id", "--clear-launch")
+
+
+def _check_wm_set(seg: list[str], ctx: Context) -> str | None:
+    """Until the user takes over, `wm set` may not change the workstream's external ids (which decide where
+    `wm comment` posts) or its launch settings (the held list)."""
+    if ctx.unattended and seg[1:2] == ["set"] and any(
+            a == o or a.startswith(o + "=") for a in seg[2:] for o in SET_HELD_OPTIONS):
+        return ("Blocked: --external-id, --remove-external-id and --clear-launch change what this session may do; "
+                "they wait until the user takes over the session.")
     return None
 
 
@@ -165,7 +180,7 @@ def check_bash(command: str, ctx: Context) -> str | None:
             continue
         prog = os.path.basename(seg[0])
 
-        if prog == "wm" and (refusal := _check_wm_comment(seg, ctx)):
+        if prog == "wm" and (refusal := _check_wm_comment(seg, ctx) or _check_wm_set(seg, ctx)):
             return refusal
         if prog in ("cd", "pushd") and len(seg) > 1:
             target = _abs(seg[1], cwd)
