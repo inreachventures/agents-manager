@@ -174,7 +174,7 @@ only place `wm` prints stored `--env` values.
 | `wm find` | found | nothing found (no output on stdout or stderr) | invalid options, a repo not matched or ambiguous, or any other error |
 | `wm set` | set | the id is held by another workstream, or invalid input | usage error |
 | `wm inbox check` | the pass ran, or the inbox is off, not set up correctly, or busy with another pass | `gh` can't identify the user, or the search fails | usage error |
-| `wm comment` | posted | no such workstream, it holds no GitHub issue id, not exactly one of `--body` and `--body-file`, or `gh` failed | usage error |
+| `wm comment` | posted | no such workstream, it holds no GitHub issue id, not exactly one of `--body` and `--body-file`, an unreadable body file, or `gh` failed | usage error |
 
 A usage error is one the command line parser catches before `wm` runs: an unknown option or an
 option missing its value. Every command exits 2 on one.
@@ -273,10 +273,12 @@ The session comments on its issue only with `wm comment KEY --body TEXT` (or `--
 input). It posts to the first `github:` id the workstream holds, taken from `wm`'s own records and not from the
 command line, so it cannot comment elsewhere. `wm comment` works on any workstream with a GitHub issue id, and fails
 on one without. While unattended, a session can't use `wm comment` with another workstream's key, and can't change
-its own external ids or launch settings with `wm set`. `wm comment KEY` is pre-approved only for workstreams started
-unattended; in any other workstream it prompts, like anything else sent in your name.
+its own external ids or launch settings with `wm set`. `wm comment KEY` is pre-approved only in a workstream started
+unattended, and only until you take over; after that, and in any other workstream, it prompts like anything else
+sent in your name.
 
-The rules match command text, so `wm`'s guard (its `PreToolUse` hook) also refuses, until you take over:
+The held rules match command text, so `wm`'s guard (its `PreToolUse` hook) also refuses these until you take over.
+It reads commands behind `{ }`, `if`, `while`, `!` and inside `$(...)` and backticks:
 
 - every `tmux` command except reads (`list-*`, `display-message`, `show-*`, `has-session`, `capture-pane` and their
   short forms): typing into its own pane would count as you taking over, and a new window or shell command would run
@@ -287,16 +289,22 @@ The rules match command text, so `wm`'s guard (its `PreToolUse` hook) also refus
 - `git push` other than to its own branch. The push must name it (`git push -u origin <branch>`, or `HEAD`,
   `HEAD:<branch>`, `<branch>:<branch>`); a bare `git push` or `git push origin` goes wherever git config says, so it
   is refused. Never `--tags`, `--delete`, `--all`, `--mirror`, `--prune` or a `:ref` deletion;
-- `git -c`, `git config` changes and `git symbolic-ref` moving `HEAD`, which could change where a push goes.
+- `git -c`, `git config` changes, `git symbolic-ref` moving `HEAD`, and setting `GIT_DIR`, `GIT_WORK_TREE`,
+  `GIT_COMMON_DIR` or any `GIT_CONFIG*` variable, which could change where a push goes;
+- a program named by an expansion (`$(which git) push`), which the guard can't see.
 
-`wm hook` is refused from every session, attended or not: it is for Claude Code's hooks, and a session calling it
-could fake your first prompt.
+The guard also refuses `wm hook` in attended sessions: it is for Claude Code's hooks, and a session calling it could
+fake your first prompt.
+
+Both the held rules and the guard read command text, so they are best-effort. They stop mistakes, and instructions
+injected through something the session reads, from reaching outside; they don't stop a session set on evading them.
+A prefix command (`env`, `nice`, `timeout`, `xargs`), `bash -c` or `eval`, and shell writes to git's own files (its
+config, `HEAD`) pass both, and fall to Claude Code's permission mode, which in auto mode means its own checks.
 
 ### Limits
 
-- The held rules match the command text. `gh` or `git` by an absolute path and nested sessions are refused by the
-  guard, but a command wrapped in `bash -c`, `env` or `eval` matches neither the rules nor the guard, so it falls to
-  Claude Code's permission mode, which in auto mode means its own checks. So do git aliases you have already defined.
+- The held rules and the guard match command text (above). Commands behind a prefix command, `bash -c` or `eval`,
+  shell writes to git's files, and git aliases you have already defined fall to Claude Code's permission mode.
   Treat the list as a strong default, not a sandbox.
 - A collaborator with write access to a repo could rename a label you once added to one of your issues into your
   inbox label. The issue's content is still yours, but the timing of the start isn't.

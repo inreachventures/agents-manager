@@ -384,6 +384,15 @@ def test_context_unattended_follows_the_launch(env):
     "wm hook PreToolUse < payload.json",
     "/opt/wm/bin/wm hook Stop",
     "FOO=1 wm hook UserPromptSubmit",
+    'echo "$(wm hook UserPromptSubmit < p.json)"',
+    "echo $(wm hook Stop)",
+    "x=`wm hook UserPromptSubmit < p.json`",
+    'echo "`wm hook Stop`"',
+    "if true; then wm hook UserPromptSubmit; fi",
+    "{ wm hook UserPromptSubmit; }",
+    "! wm hook UserPromptSubmit",
+    "while true; do wm hook Stop; done",
+    '"wm" "hook" Stop',
 ])
 @pytest.mark.parametrize("unattended", [False, True])
 def test_wm_hook_is_refused_from_any_session(ctx, cmd, unattended):
@@ -470,6 +479,36 @@ UNATTENDED_REFUSED = [
     "git config alias.p 'push origin main'",
     "git -C acme-web config set alias.p x",
     "git -C acme-web symbolic-ref HEAD refs/heads/main",
+    "git -C acme-web push origin ws-1-x --recurse-submodules=on-demand",
+    # behind shell keywords, grouping and command substitution
+    "{ tmux send-keys -t WS-1 hi Enter; }",
+    "if true; then tmux send-keys hi; fi",
+    "! tmux send-keys hi",
+    "{ claude -p hi; }",
+    "if true; then wm new --name x; fi",
+    "{ git -C acme-web push origin main; }",
+    "if true; then /usr/bin/git push origin main; fi",
+    "while true; do git -C acme-web push origin HEAD:main; break; done",
+    "until false; do git -C acme-web push origin main; done",
+    'echo "$(git -C acme-web push origin main)"',
+    "x=`git -C acme-web push origin main`",
+    "(git -C acme-web push origin main)",
+    # git redirected through the environment
+    "GIT_DIR=/w/code/acme-web/.git git -C acme-web push origin HEAD",
+    "GIT_WORK_TREE=/elsewhere git -C acme-web push origin HEAD",
+    "GIT_COMMON_DIR=/elsewhere git -C acme-web status",
+    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.push GIT_CONFIG_VALUE_0=x git -C acme-web push origin ws-1-x",
+    "GIT_CONFIG_PARAMETERS=\"'alias.p=push origin main'\" git -C acme-web p",
+    "GIT_CONFIG_GLOBAL=/tmp/evil git -C acme-web push origin ws-1-x",
+    "GIT_CONFIG=/tmp/evil git -C acme-web push origin ws-1-x",
+    "export GIT_CONFIG_SYSTEM=/tmp/evil && git -C acme-web push origin ws-1-x",
+    # the settings files by another spelling, and programs the guard can't see
+    "cat .claude/sett*",
+    "sed -i '' s/ask/x/ .claude/*.json",
+    "cat ./.claude//settings.json",
+    "cd .claude && sed -i '' s/ask/x/ settings.local.json",
+    '"$(command -v claude)" -p hi',
+    "$(which git) push origin main",
 ]
 
 
@@ -518,6 +557,11 @@ def test_attended_sessions_are_not_refused(ctx, cmd):
     "git status",
     "cat CLAUDE.md",
     "source .venv/bin/activate && pytest",
+    "if test -f x; then git -C acme-web push origin HEAD; fi",
+    'git -C acme-web commit -m "$(cat msg.txt)"',
+    "echo `date`",
+    "cat .claude/agents/x.md",
+    "GIT_EDITOR=true git -C acme-web rebase --continue",
 ])
 def test_unattended_allows_its_own_work(ctx, cmd):
     ctx.unattended = True

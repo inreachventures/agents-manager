@@ -10,7 +10,8 @@ import os
 import re
 import shlex
 from dataclasses import dataclass, field
-from pathlib import Path
+from fnmatch import fnmatchcase
+from pathlib import Path, PurePosixPath
 
 FILE_TOOLS = {"Edit": "file_path", "Write": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path"}
 MANAGER_FILES = ("CLAUDE.md", ".claude/settings.json")
@@ -142,13 +143,41 @@ def _parse_git(args: list[str]) -> tuple[list[str], list[str]]:
     return c_paths, args[i:]
 
 
+# words before a segment's program: shell grouping and keywords (`{ wm hook; }`, `if x; then git push ...; fi`) and
+# the wrappers that run the next word as it is
+SHELL_WORDS = {"{", "}", "!", "if", "then", "elif", "else", "fi", "do", "done", "while", "until"}
+PLAIN_WRAPPERS = {"sudo", "command", "exec", "time", "nohup"}
+
+
 def _strip_env(seg: list[str]) -> list[str]:
+    """The segment from its program word on: leading assignments, shell keywords and plain wrappers skipped."""
     i = 0
-    while i < len(seg) and "=" in seg[i] and not seg[i].startswith("-") and seg[i].split("=")[0].isidentifier():
-        i += 1
-    if i < len(seg) and seg[i] in ("sudo", "command", "exec", "time", "nohup"):
-        i += 1
+    while i < len(seg):
+        word = seg[i]
+        if word in SHELL_WORDS or word in PLAIN_WRAPPERS or (
+                "=" in word and not word.startswith("-") and word.split("=")[0].isidentifier()):
+            i += 1
+        else:
+            break
     return seg[i:]
+
+
+def _substitutions(command: str) -> list[str]:
+    """The commands inside `$(...)` and backticks, quoted or not; best-effort, without a full shell parser."""
+    found = re.findall(r"`([^`]*)`", command)
+    start = 0
+    while (open_at := command.find("$(", start)) != -1:
+        depth, i = 1, open_at + 2
+        while i < len(command) and depth:
+            depth += {"(": 1, ")": -1}.get(command[i], 0)
+            i += 1
+        found.append(command[open_at + 2:i - 1] if depth == 0 else command[open_at + 2:])
+        start = open_at + 2
+    return found
+
+
+# environment variables that redirect git to another repository or config, like `git -c`
+_GIT_ENV = re.compile(r"^(?:GIT_DIR|GIT_WORK_TREE|GIT_COMMON_DIR|GIT_CONFIG\w*)=")
 
 
 def _check_wm_comment(seg: list[str], ctx: Context) -> str | None:
@@ -234,15 +263,35 @@ def _check_unattended(seg: list[str], prog: str) -> str | None:
         return f"Blocked: a nested `claude` session would not keep this session's holds; {WAITS}"
     if prog == "wm" and (sub := _wm_sub(seg)) in WM_NEW_SESSION:
         return f"Blocked: `wm {sub}` would start a session without this session's holds; {WAITS}"
-    if any(".claude/settings" in tok for tok in seg):
+    if any(_names_claude_settings(tok) for tok in seg):
         return ("Blocked: the workstream's .claude/settings files hold this session's ask rules; anything naming them "
-                + WAITS)
+                "or the .claude folder " + WAITS)
+    if any(c in seg[0] for c in "$`"):
+        return f"Blocked: a program named by an expansion ({seg[0]}) can't be checked; {WAITS}"
     return None
 
 
+def _names_claude_settings(token: str) -> bool:
+    """A path through a `.claude` folder to its settings files, a glob that could match them, or the folder itself
+    (a `cd` into it would leave the files named by their bare names)."""
+    parts = PurePosixPath(token).parts
+    for i, part in enumerate(parts):
+        if fnmatchcase(".claude", part):
+            after = parts[i + 1] if i + 1 < len(parts) else None
+            if after is None or after.startswith("settings") or any(
+                    fnmatchcase(name, after) for name in ("settings.json", "settings.local.json")):
+                return True
+    return False
+
+
 def check_bash(command: str, ctx: Context) -> str | None:
+    for inner in _substitutions(command):  # `echo "$(wm hook Stop)"` runs `wm hook` all the same
+        if refusal := check_bash(inner, ctx):
+            return refusal
     if ctx.unattended and (refusal := _tmux_refusal(command)):
         return refusal
+    if ctx.unattended and any(_GIT_ENV.match(tok) for seg in _segments(command) for tok in seg):
+        return f"Blocked: setting GIT_DIR, GIT_WORK_TREE, GIT_COMMON_DIR or GIT_CONFIG* redirects git; {WAITS}"
     cwd = ctx.cwd
     for seg in _segments(command):
         seg = _strip_env(seg)
@@ -307,7 +356,7 @@ def _worktree(ctx: Context, git_cwd: Path) -> str | None:
     return next((f for f in ctx.branches if _within(git_cwd, ctx.folder / f)), None)
 
 
-PUSH_REFUSED = ("tags", "follow-tags", "delete", "all", "mirror", "prune")
+PUSH_REFUSED = ("tags", "follow-tags", "delete", "all", "mirror", "prune", "recurse-submodules")  # submodules push too
 PUSH_VALUE_OPTIONS = ("--push-option", "--repo", "--receive-pack", "--exec")  # take the next word as their value
 CONFIG_READS = ("--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color", "--get-colorbool", "-l",
                 "--list", "get", "list")
