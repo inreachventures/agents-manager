@@ -182,7 +182,8 @@ remote_control = false                 # start sessions with Remote Control (Set
 
 Open a GitHub issue from the GitHub app, assign it to yourself and give it your own label. The next time `wm` is
 running (or when the Mac wakes), it starts a workstream for it in the issue's repo and a Claude session begins work.
-The session touches nothing outside its workstream until you type into it. It comments on the issue as it goes.
+Until you type into it, the session may edit, commit, push its own branch, open a PR and comment on its issue
+(through `wm comment`); everything else that reaches outside its workstream waits for you.
 
 Off by default. Turn it on in Settings → wm, or in `config.toml`:
 

@@ -575,7 +575,10 @@ def inbox_check(
     from . import inbox_github
     from .config import load_github_inbox
 
-    settings, _ = load_github_inbox()
+    settings, problems = load_github_inbox()
+    if problems:
+        typer.echo("GitHub inbox is not set up correctly; run wm doctor")
+        return
     if not settings.active:
         typer.echo("GitHub inbox is off")
         return

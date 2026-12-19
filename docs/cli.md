@@ -173,6 +173,8 @@ only place `wm` prints stored `--env` values.
 | `wm new` | created, or an existing workstream was reported | invalid options or a failure | usage error, including an unknown `--permission-mode` |
 | `wm find` | found | nothing found (no output on stdout or stderr) | invalid options, a repo not matched or ambiguous, or any other error |
 | `wm set` | set | the id is held by another workstream, or invalid input | usage error |
+| `wm inbox check` | the pass ran, or the inbox is off, not set up correctly, or busy with another pass | `gh` can't identify the user, or the search fails | usage error |
+| `wm comment` | posted | no such workstream, it holds no GitHub issue id, not exactly one of `--body` and `--body-file`, or `gh` failed | usage error |
 
 A usage error is one the command line parser catches before `wm` runs: an unknown option or an
 option missing its value. Every command exits 2 on one.
@@ -201,7 +203,7 @@ interval_seconds = 120                    # how often the app checks; at least 3
 |---|---|---|
 | `enabled` | `false` | Turns the feature on. |
 | `label` | none | Your label. Required: `enabled = true` without one does nothing, and `wm doctor` says so. |
-| `permission_mode` | `"auto"` | Passed to `wm new --permission-mode`; any mode it accepts. |
+| `permission_mode` | `"auto"` | Passed to `wm new --permission-mode`; any mode it accepts except `bypassPermissions`, which also skips Claude Code's protection of `.claude/`. |
 | `ask_tools` | `[]` | Extra Claude Code permission rules to hold, added to the built-in ones. |
 | `env` | `{}` | Passed as `--env`. |
 | `interval_seconds` | `120` | Time between checks while the app (or the dashboard) is running. |
@@ -232,7 +234,8 @@ The task is the issue's title and body. Its comments are not read.
 
 One pass: finds the issues that qualify and starts a workstream for each, at most 5 per pass, oldest first.
 It prints one line per issue (`created`, `existing`, `skipped`, `failed` and so on); `--json` prints them as a list.
-It says so and does nothing when the feature is off, and it exits 1 only if the search itself failed. Only one pass
+It says so and does nothing when the feature is off, or when the settings have a problem (run `wm doctor` to see
+it). It exits 1 when `gh` can't identify the user or the search fails. Only one pass
 runs at a time on a machine. The app runs the same pass every `interval_seconds`, at launch and on wake, and the
 terminal dashboard runs it on the same timer while it is open.
 
@@ -241,9 +244,11 @@ both start it. It then leaves one comment on the issue:
 
 | Outcome | Comment |
 |---|---|
-| Created | `Started WS-146 (<name>) on <hostname>.` |
+| Created | `Started WS-146 (<name>).` |
 | Already in a workstream, including one you opened by hand | `Already in WS-88 (<name>).` |
-| Repo not known to `wm` | `Skipped: <owner>/<repo> is not one of the repos wm knows on <hostname>. Add it under a code root and put the label back.` |
+| Repo not known to `wm` | `Skipped: <owner>/<repo> is not one of the repos wm knows on this machine. Add it under a code root and put the label back.` |
+
+Comments never name the machine: on a public repo that would publish it. The local notification says what happened.
 
 If creating the workstream fails, the label goes back and the next pass retries. The app shows each distinct failure
 once per run; `wm inbox check` prints it every time.
@@ -257,8 +262,8 @@ PR and comment on its own issue. These are held, and stay held until your first 
 | Held | Rules |
 |---|---|
 | Every MCP tool | `mcp__*`. `wm` can't tell which tools of a connector write, so it holds all of them, reads included. |
-| GitHub writes other than opening a PR | `gh` issue (including `issue comment`), PR (except `pr create`), release, workflow, run, repo, secret, variable, label, cache, gist, project, ssh-key, gpg-key and codespace write subcommands; `gh alias`, `gh extension` and `gh auth token`; all of `gh api`. |
-| Pushes that aren't its own branch | `git push` to `main` or `master`, `--all` and `--mirror`, including refspecs such as `HEAD:main`. |
+| GitHub writes other than opening a PR | `gh` issue (including `issue comment`), PR (except `pr create`; `pr revert` included), release, workflow, run, repo (including `repo autolink create` and `delete`), secret, variable, label, cache, gist, project, ssh-key, gpg-key, codespace and agent-task write subcommands; `gh alias`, `gh extension` and `gh auth token`; all of `gh api`. |
+| Any push other than to its own branch | Ask rules hold `git push` to `main` or `master`, `--all` and `--mirror`, including refspecs such as `HEAD:main`; `wm`'s guard refuses every other push that isn't the workstream's own branch (below). |
 
 The full list is `BUILTIN_ASK_TOOLS` in `src/agentmgr/holds.py`. You can add rules with `ask_tools` but not remove
 built-in ones. The hold lifts when you send the first prompt and does not return on `wm resume`; if you want the
@@ -268,13 +273,34 @@ The session comments on its issue only with `wm comment KEY --body TEXT` (or `--
 input). It posts to the first `github:` id the workstream holds, taken from `wm`'s own records and not from the
 command line, so it cannot comment elsewhere. `wm comment` works on any workstream with a GitHub issue id, and fails
 on one without. While unattended, a session can't use `wm comment` with another workstream's key, and can't change
-its own external ids or launch settings with `wm set`.
+its own external ids or launch settings with `wm set`. `wm comment KEY` is pre-approved only for workstreams started
+unattended; in any other workstream it prompts, like anything else sent in your name.
+
+The rules match command text, so `wm`'s guard (its `PreToolUse` hook) also refuses, until you take over:
+
+- `tmux` commands that type or paste into a pane (`send-keys`, `paste-buffer`, `load-buffer` and their short forms,
+  `source-file`, control mode): typing into its own pane would count as you taking over;
+- `wm new`, `resume`, `open` and `unarchive`, and `claude` by any path: a new session would have no holds;
+- any command naming the workstream's `.claude/settings` files, which hold the rules;
+- `gh` or `git` run by a path rather than by name, since the rules match the name;
+- `git push` other than to its own branch: no refspec, `HEAD`, the branch name or `HEAD:<branch>` only, and never
+  `--tags`, `--delete`, `--all`, `--mirror`, `--prune` or a `:ref` deletion;
+- `git -c`, `git config` changes and `git symbolic-ref` moving `HEAD`, which could change what a plain push does.
+
+`wm hook` is refused from every session, attended or not: it is for Claude Code's hooks, and a session calling it
+could fake your first prompt.
 
 ### Limits
 
-- The held rules match the command text. A command wrapped in `bash -c`, `env` or `eval` doesn't match one, so it
-  falls to Claude Code's permission mode, which in auto mode means its own checks. Treat the list as a strong default,
-  not a sandbox.
+- The held rules match the command text. `gh` or `git` by an absolute path and nested sessions are refused by the
+  guard, but a command wrapped in `bash -c`, `env` or `eval` matches neither the rules nor the guard, so it falls to
+  Claude Code's permission mode, which in auto mode means its own checks. So do git aliases you have already defined.
+  Treat the list as a strong default, not a sandbox.
+- A collaborator with write access to a repo could rename a label you once added to one of your issues into your
+  inbox label. The issue's content is still yours, but the timing of the start isn't.
+- Anything that acts on GitHub as you (an app you authorised, a token) counts as you.
+- `permission_mode = "bypassPermissions"` is refused for the inbox: it also skips Claude Code's protection of
+  `.claude/`, where the held rules live.
 - A workstream that fails to start is retried every interval. The app reports it once per run.
 - A Team or Enterprise admin can turn auto mode off. Claude Code then silently starts the session in manual mode,
   and it stops at the first permission prompt. If that is you, set `permission_mode = "plan"`.

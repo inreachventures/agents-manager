@@ -209,8 +209,7 @@ def test_check_creates_and_comments(fake, web):
                   ["--sort", "created"], ["--order", "asc"]):
         assert any(search_call[i:i + 2] == flags for i in range(len(search_call))), flags
     assert len(fake.notified) == 1
-    host = inbox_github.hostname()
-    assert fake.comments() == [f"Started {out.key} ({out.name}) on {host}."]
+    assert fake.comments() == [f"Started {out.key} ({out.name})."]
     assert db.find_by_external_id(db.connect(), "github:acme/web#3").key == out.key
 
 
@@ -258,7 +257,8 @@ def test_unknown_repo_is_skipped_with_comment(fake, web):
     [out] = inbox_github.check(_settings(), launch=False)
     assert out.kind == "skipped"
     assert fake.kinds()[-2:] == ["delete", "comment"]
-    assert fake.comments()[0].startswith("Skipped: other/thing is not one of the repos wm knows on ")
+    assert fake.comments() == ["Skipped: other/thing is not one of the repos wm knows on this machine. "
+                               "Add it under a code root and put the label back."]
     assert db.list_workstreams(db.connect()) == []
     assert len(fake.notified) == 1
 

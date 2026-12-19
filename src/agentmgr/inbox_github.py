@@ -8,7 +8,6 @@ from __future__ import annotations
 import fcntl
 import json
 import logging
-import socket
 import subprocess
 from dataclasses import dataclass
 from urllib.parse import quote
@@ -182,11 +181,6 @@ def comment(repo: str, number: int, text: str) -> bool:
     return r.code == 0
 
 
-def hostname() -> str:
-    host = socket.gethostname()
-    return host.removesuffix(".local")
-
-
 def _handle(issue: dict, owner: str, name: str, number: int, wm_repo: str | None, label: str,
             settings: GithubInbox, launch: bool) -> inbox.Outcome:
     slug = f"{owner}/{name}"
@@ -199,7 +193,7 @@ def _handle(issue: dict, owner: str, name: str, number: int, wm_repo: str | None
                              "could not remove the label (it may already be gone; check the issue); "
                              "will retry next pass")
     if wm_repo is None:
-        text = (f"Skipped: {slug} is not one of the repos wm knows on {hostname()}. "
+        text = (f"Skipped: {slug} is not one of the repos wm knows on this machine. "
                 "Add it under a code root and put the label back.")
         comment(slug, number, text)
         notify.notify("wm inbox", f"Skipped {slug}#{number}: repo not known")
@@ -215,7 +209,7 @@ def _handle(issue: dict, owner: str, name: str, number: int, wm_repo: str | None
         unclaim(slug, number, label)
         return outcome
     if outcome.kind == "created":
-        comment(slug, number, f"Started {outcome.key} ({outcome.name}) on {hostname()}.")
+        comment(slug, number, f"Started {outcome.key} ({outcome.name}).")
         notify.notify("wm inbox", f"Started {outcome.key} ({outcome.name}) from {slug}#{number}")
     else:
         comment(slug, number, f"Already in {outcome.key} ({outcome.name}).")
