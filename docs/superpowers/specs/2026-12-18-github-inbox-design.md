@@ -130,12 +130,14 @@ flags between `issue` and `comment`, `bash -c`), so a session could comment on a
 
 **Closing the ways around the hold.** Ask rules match command text, so wm's `PreToolUse` guard also refuses,
 while the session is unattended: `wm hook` from any session (it would let a session fake the user's first
-prompt); `tmux send-keys`, `paste-buffer` and `load-buffer` (typing into its own pane is a takeover);
+prompt); `tmux send-keys`, `paste-buffer` and `load-buffer`, with their short forms, `source-file` and control
+mode (typing into its own pane is a takeover);
 `wm new`, `resume`, `open` and `unarchive` (a fresh session would have no holds); `claude` by any path (a nested
 session); any command naming the workstream's `.claude/settings` files; `gh` or `git` run by a path rather
 than by name (the rules match the name); and any `git push` other than to the workstream's own branch (no
 refspec, `HEAD`, or the branch name, optionally `HEAD:<branch>`; never `--tags`, `--delete`, `--all`,
-`--mirror` or a `:ref` deletion). `permission_mode = "bypassPermissions"` is refused for the inbox, because it
+`--mirror` or a `:ref` deletion); and `git -c`, `git config` changes and `git symbolic-ref` moving `HEAD`, which
+would change where a plain `git push` goes. `permission_mode = "bypassPermissions"` is refused for the inbox, because it
 also skips Claude Code's own protection of `.claude/`. *(Added after the final review: a session could lift
 its own holds through `wm hook` or `tmux send-keys`, or sidestep them with a nested session.)*
 

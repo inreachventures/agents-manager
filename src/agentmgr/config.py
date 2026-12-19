@@ -198,6 +198,10 @@ def load_github_inbox() -> tuple[GithubInbox, list[str]]:
     if mode not in PERMISSION_MODES:
         problems.append(f"permission_mode {mode!r} is not one of {', '.join(PERMISSION_MODES)}")
         mode = "auto"
+    elif mode == "bypassPermissions":
+        problems.append("permission_mode bypassPermissions is not allowed for the inbox: it also skips Claude Code's "
+                        "protection of .claude/")
+        mode = "auto"
     if not isinstance(ask_tools, list) or not all(isinstance(t, str) for t in ask_tools):
         problems.append("ask_tools must be a list of strings")
         ask_tools = []

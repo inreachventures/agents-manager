@@ -191,10 +191,14 @@ def repo_instruction_imports(repos: list[RepoLink]) -> list[str]:
     return found
 
 
-def allowed_tools(ws: Workstream, memory_dir: Path, extra: list[str]) -> list[str]:
+def allowed_tools(ws: Workstream, memory_dir: Path, extra: list[str], asks_until_takeover: bool) -> list[str]:
     """Pre-approved tools, passed with --allowedTools rather than written to settings.json: project-level
-    allow rules make Claude Code re-ask for folder trust on every new workstream folder."""
-    return [f"Bash(wm set {ws.key} *)", f"Bash(wm comment {ws.key} *)", f"Bash(wm add-repo {ws.key} *)",
+    allow rules make Claude Code re-ask for folder trust on every new workstream folder.
+
+    `wm comment` posts in the user's name, so it is pre-approved only while the workstream runs unattended (its ask
+    rules last until takeover); otherwise it prompts like any other message sent for the user."""
+    comment = [f"Bash(wm comment {ws.key} *)"] if asks_until_takeover else []
+    return [f"Bash(wm set {ws.key} *)", *comment, f"Bash(wm add-repo {ws.key} *)",
             f"Edit(./{TASK_FILE})", f"Edit(//{str(memory_dir).strip('/')}/**)", *extra]
 
 

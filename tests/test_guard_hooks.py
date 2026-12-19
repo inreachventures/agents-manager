@@ -328,11 +328,24 @@ def test_comment_command_takes_exactly_one_body(env, monkeypatch, tmp_path):
     assert [c[1] for c in calls] == ["inline", "from file"]
 
 
-def test_wm_comment_is_pre_approved(env):
+def test_wm_comment_is_pre_approved_only_while_unattended(env):
     from agentmgr import templates
 
     ws = ws_mod.new(launch=False, name="x")
-    assert f"Bash(wm comment {ws.key} *)" in templates.allowed_tools(ws, Path("/m"), [])
+    assert f"Bash(wm comment {ws.key} *)" in templates.allowed_tools(ws, Path("/m"), [], True)
+    assert f"Bash(wm comment {ws.key} *)" not in templates.allowed_tools(ws, Path("/m"), [], False)
+
+
+def test_claude_command_pre_approves_wm_comment_from_the_launch(env):
+    ws = ws_mod.new(launch=False, name="x")
+    conn = db.connect()
+
+    def allowed():
+        cmd = ws_mod.claude_command(ws, resume=False)
+        return cmd[cmd.index("--allowedTools") + 1].split(",")
+    assert f"Bash(wm comment {ws.key} *)" not in allowed()
+    db.set_launch(conn, ws.key, db.Launch(None, {}, [], ["mcp__*"], True, None))
+    assert f"Bash(wm comment {ws.key} *)" in allowed()
 
 
 
@@ -364,3 +377,119 @@ def test_context_unattended_follows_the_launch(env):
     assert hooks._context(conn, ws, {}, []).unattended is False
     db.set_launch(conn, ws.key, db.Launch(None, {}, [], ["mcp__*"], True, None))
     assert hooks._context(conn, ws, {}, []).unattended is True
+
+
+@pytest.mark.parametrize("cmd", [
+    "echo '{\"cwd\": \"/x\", \"prompt\": \"go\"}' | wm hook UserPromptSubmit",
+    "wm hook PreToolUse < payload.json",
+    "/opt/wm/bin/wm hook Stop",
+    "FOO=1 wm hook UserPromptSubmit",
+])
+@pytest.mark.parametrize("unattended", [False, True])
+def test_wm_hook_is_refused_from_any_session(ctx, cmd, unattended):
+    ctx.unattended = unattended
+    assert "wm hook" in guard.check_bash(cmd, ctx)
+
+
+UNATTENDED_REFUSED = [
+    # typing into a pane
+    "tmux send-keys -t WS-1 hi Enter",
+    "tmux -L wm -S /tmp/s send -t 1 hi",
+    "tmux paste-buffer -t 1",
+    "tmux pasteb",
+    "tmux load-buffer f.txt",
+    "tmux loadb -",
+    "tmux send-k -t 1 hi",
+    "tmux new-window \\; send-keys hi",
+    "tmux new-window \\; send-k hi",
+    "tmux new-window \\; source-file keys.conf",
+    "tmux run-shell 'tmux send-keys -t 1 hi'",
+    "tmux source-file keys.conf",
+    "echo send-keys | tmux -C attach",
+    # a session without holds
+    "wm new --name x",
+    "wm resume WS-1",
+    "wm open WS-1",
+    "wm unarchive WS-2",
+    "claude -p hi",
+    "/usr/local/bin/claude --dangerously-skip-permissions",
+    "cd x && ~/.local/bin/claude",
+    # the files that hold the rules
+    "cat .claude/settings.json",
+    "sed -i '' s/ask/x/ /w/WS-1/.claude/settings.local.json",
+    # gh and git by path
+    "/usr/bin/git push origin main",
+    "/opt/homebrew/bin/gh pr merge 3",
+    "./gh issue close 3",
+    # pushes other than the workstream's own branch
+    "git push origin main",
+    "cd acme-web && git push origin main",
+    "git -C acme-web push origin HEAD:main",
+    "git -C acme-web push origin ws-1-x:main",
+    "git -C acme-web push origin other",
+    "git -C acme-web push origin ws-1-x other",
+    "git -C acme-web push --tags",
+    "git -C acme-web push --follow-tags origin ws-1-x",
+    "git -C acme-web push origin --delete ws-1-x",
+    "git -C acme-web push -d origin ws-1-x",
+    "git -C acme-web push -fd origin ws-1-x",
+    "git -C acme-web push --all",
+    "git -C acme-web push --mirror",
+    "git -C acme-web push --m origin",
+    "git -C acme-web push --del origin ws-1-x",
+    "git -C acme-web push --prune origin",
+    "git -C acme-web push origin :ws-1-x",
+    "git -C acme-web push origin 'refs/tags/*'",
+    "git -C acme-web push -o ci.skip origin main",
+    "git push",  # not inside one of the workstream's repo folders
+    # what a plain push follows
+    "git -C acme-web -c remote.origin.push=refs/heads/ws-1-x:refs/heads/main push",
+    "git -c alias.p='push origin main' p",
+    "git -C acme-web config remote.origin.push refs/heads/ws-1-x:refs/heads/main",
+    "git -C acme-web config --add push.default matching",
+    "git config alias.p 'push origin main'",
+    "git -C acme-web config set alias.p x",
+    "git -C acme-web symbolic-ref HEAD refs/heads/main",
+]
+
+
+@pytest.mark.parametrize("cmd", UNATTENDED_REFUSED)
+def test_unattended_refusals(ctx, cmd):
+    ctx.unattended = True
+    assert guard.check_bash(cmd, ctx).endswith("it waits until the user takes over the session.")
+
+
+@pytest.mark.parametrize("cmd", UNATTENDED_REFUSED)
+def test_attended_sessions_are_not_refused(ctx, cmd):
+    assert guard.check_bash(cmd, ctx) is None
+
+
+@pytest.mark.parametrize("cmd", [
+    "cd acme-web && git push",
+    "git -C acme-web push",
+    "git -C acme-web push origin",
+    "git -C acme-web push origin HEAD",
+    "git -C acme-web push -u origin ws-1-x",
+    "git -C acme-web push --set-upstream origin ws-1-x",
+    "git -C acme-web push --force-with-lease origin HEAD:ws-1-x",
+    "git -C acme-web push -f origin ws-1-x:ws-1-x",
+    "git -C acme-web push --no-verify origin +ws-1-x",
+    "git -C acme-web push origin HEAD:refs/heads/ws-1-x",
+    "git -C acme-web push -o ci.skip origin ws-1-x",
+    "git -C acme-web config --get remote.origin.url",
+    "git -C acme-web config user.name",
+    "git -C acme-web config --list",
+    "git -C acme-web symbolic-ref HEAD",
+    "tmux list-sessions",
+    "tmux display-message -p '#S'",
+    "wm ls",
+    "wm set WS-1 --name 'a b c'",
+    "wm comment WS-1 --body-file note.md",
+    "gh pr create --fill",
+    "git status",
+    "cat CLAUDE.md",
+    "source .venv/bin/activate && pytest",
+])
+def test_unattended_allows_its_own_work(ctx, cmd):
+    ctx.unattended = True
+    assert guard.check_bash(cmd, ctx) is None

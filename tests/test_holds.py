@@ -49,6 +49,13 @@ def held(tool: str, command: str | None) -> bool:
     ("Bash", 'git push origin "main"'),
     ("Bash", "git push origin 'HEAD:main'"),
     ("Bash", 'git push origin HEAD:"master"'),
+    ("Bash", "gh pr revert 3"),
+    ("Bash", "gh pr -R acme/web revert 3"),
+    ("Bash", "gh repo autolink create JIRA- https://x/<num>"),
+    ("Bash", "gh repo -R acme/web autolink delete 4 --yes"),
+    ("Bash", "gh repo autolink -R acme/web create X- https://x/<num>"),
+    ("Bash", "gh agent-task create 'fix it'"),
+    ("Bash", "gh agent-task -R acme/web create 'fix it'"),
 ])
 def test_held(tool, command):
     assert held(tool, command)
@@ -67,6 +74,8 @@ def test_held(tool, command):
     "gh issue view 3",
     "gh pr view",
     "gh repo view acme/web",
+    "gh repo autolink list",
+    "gh agent-task list",
     "git commit -m main",
     "git commit -m 'push to main'",
 ])
