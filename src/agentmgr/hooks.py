@@ -80,6 +80,8 @@ def _context(conn, ws: db.Workstream, payload: dict, protected: list[tuple[str, 
         branches={Path(r.worktree_path).name: r.branch for r in db.list_repos(conn, ws.key)},
         writable=[cfg.memory_dir, scratch_dir(ws)],
         protected=protected,
+        own_issues=[i for i in db.get_external_ids(conn, ws.key) if i.startswith("github:")],
+        unattended=db.get_launch(conn, ws.key).asks_until_takeover,
     )
 
 
