@@ -263,6 +263,7 @@ struct SettingsView: View {
 
     /// Show the flip at once, save it, and put the switch back if the save fails (the typed label stays).
     private func saveInbox(enabled: Bool) {
+        guard !savingInbox else { return }
         let before = inboxEnabled
         let label = inboxLabel.trimmingCharacters(in: .whitespacesAndNewlines)
         guard enabled != before || label != savedInboxLabel else { return }
