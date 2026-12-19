@@ -108,20 +108,25 @@ already supports (WS-78, WS-105, WS-115), turned into a default that suits anyon
 | Held | Rules |
 |---|---|
 | Every MCP tool, every server | `mcp__*`. wm cannot know which tools of someone's connectors write, so it holds them all, reads included: an ask rule beats a more specific allow rule, so reads can't be let through one by one. |
-| GitHub writes other than opening a PR and commenting on its own issue | `gh` issue (except `issue comment`, below), PR (except `pr create`), release, workflow, run, repo, secret, variable, label, cache and gist write subcommands, and all of `gh api` |
-| Pushes that aren't the workstream's own branch | `git push` to `main` or `master` (both `git` and `git -C …` forms), `--all`, `--mirror` |
+| GitHub writes other than opening a PR | `gh` issue (including `issue comment`), PR (except `pr create`), release, workflow, run, repo, secret, variable, label, cache, gist, project, ssh-key, gpg-key and codespace write subcommands; `gh alias` and `gh extension` (both can rename a held command); `gh auth token`; all of `gh api`. Each with flags allowed between the group and the subcommand (`gh issue -R o/r close 3`). |
+| Pushes that aren't the workstream's own branch | `git push` to `main` or `master` (both `git` and `git -C …` forms, refspecs such as `HEAD:main`, quoted or not), `--all`, `--mirror` |
 
 What the session may do unattended: read anything on disk, edit, run tests, commit, push its own branch, open
-a PR, comment on the issue that started it, and use `wm` on its own workstream.
+a PR, comment on the issue that started it through `wm comment`, and use `wm` on its own workstream.
 
 **Commenting on its own issue.** The session may post progress and questions on its issue, so the user sees
-them in the GitHub app. An ask rule can't hold `gh issue comment` for every issue but one (ask rules beat
-allow rules), so `gh issue comment` is left off the held list and wm's own `PreToolUse` guard holds it
-instead: until the user takes over, it refuses `gh issue comment` unless the target is an issue whose
-`github:<owner>/<repo>#<n>` id the workstream holds. The target is read from the issue number or URL and
-`--repo`/`-R`, or from the repo the command runs in; a command whose target can't be worked out is refused.
-After takeover the guard steps aside and Claude Code's normal permissions apply. The GitHub inbox's own label removal and comment are made by `wm`, not
-by the session.
+them in the GitHub app. It does so through `wm comment KEY --body TEXT` (or `--body-file PATH`), which posts to
+the first `github:<owner>/<repo>#<n>` id the workstream holds, the one that started it. wm takes the target
+from its own database, never from the command line, so the session cannot point it anywhere else. Every other
+way to comment (`gh issue comment`, `gh api`) is held like any other GitHub write. `Bash(wm comment KEY *)` joins
+the workstream's pre-approved tools next to `wm set KEY *`, and wm's guard refuses `wm comment` naming another
+workstream's key. A workstream with no `github:` id gets an error from `wm comment`. The command is not specific
+to the inbox: any workstream holding a GitHub issue id can use it.
+
+*(Changed during the build: an earlier design let `gh issue comment` through and had the guard parse its target.
+Review showed that parsing can't match how `gh` picks a repo (`gh repo set-default`, an `upstream` remote,
+flags between `issue` and `comment`, `bash -c`), so a session could comment on another repo's issue. Holding
+`gh issue comment` and posting through `wm` removes that surface.)*
 
 The built-in list lives in one place in wm's code, with tests that each rule matches the commands it is meant
 to hold, and is documented in `docs/cli.md` so a user can see what is held. A user can add rules but not remove
@@ -260,12 +265,11 @@ independent of the inbox: it is useful on its own, and the inbox caption in Sett
   TASK.md text, and a way to report the outcome back) and a GitHub module that produces items and posts
   outcomes, so a second source later only adds a module.
 - The exact spelling of the built-in rules, checked against Claude Code's rule syntax so each holds the
-  commands named above and none holds a push of the workstream branch, `gh pr create`, or `gh issue comment`
-  on the workstream's own issue.
+  commands named above and none holds a push of the workstream branch, `gh pr create`, or `wm comment`.
 - How to extend `_save_keys` or add a table saver.
 - RPC names, Settings captions and comment wording beyond the meaning given here.
-- Tests: the comment guard allowing the workstream's own issue (number, URL, `-R`) and refusing any other or an
-  unparseable target, and stepping aside after takeover; the author, assignee, labeller and editor checks each rejecting another user; an enabled config
+- Tests: `wm comment` posting to the workstream's first `github:` id and failing without one; the guard refusing
+  `wm comment` for another key; the author, assignee, labeller and editor checks each rejecting another user; an enabled config
   with no label doing nothing; the claim backing off on a 404
   and putting the label back after a failed `new`; repo matching over SSH and HTTPS remotes and a
   non-GitHub remote; an issue already held (active, archived, by hand); no second comment on the next pass; the lock refusing a second pass; the
