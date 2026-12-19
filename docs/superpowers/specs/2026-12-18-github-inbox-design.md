@@ -130,14 +130,16 @@ flags between `issue` and `comment`, `bash -c`), so a session could comment on a
 
 **Closing the ways around the hold.** Ask rules match command text, so wm's `PreToolUse` guard also refuses,
 while the session is unattended: `wm hook` from any session (it would let a session fake the user's first
-prompt); `tmux send-keys`, `paste-buffer` and `load-buffer`, with their short forms, `source-file` and control
-mode (typing into its own pane is a takeover);
+prompt); every `tmux` command except reads (`list-*`, `display-message`, `show-*`, `has-session`,
+`capture-pane`, their aliases and short forms): typing into its own pane is a takeover, and a new window, popup or
+shell command would run outside the guard;
 `wm new`, `resume`, `open` and `unarchive` (a fresh session would have no holds); `claude` by any path (a nested
 session); any command naming the workstream's `.claude/settings` files; `gh` or `git` run by a path rather
-than by name (the rules match the name); and any `git push` other than to the workstream's own branch (no
-refspec, `HEAD`, or the branch name, optionally `HEAD:<branch>`; never `--tags`, `--delete`, `--all`,
-`--mirror` or a `:ref` deletion); and `git -c`, `git config` changes and `git symbolic-ref` moving `HEAD`, which
-would change where a plain `git push` goes. `permission_mode = "bypassPermissions"` is refused for the inbox, because it
+than by name (the rules match the name); and any `git push` other than to the workstream's own branch. A push
+must name it: the branch, `HEAD`, `HEAD:<branch>` or `<branch>:<branch>`, never a bare `git push` or
+`git push origin`, which go wherever git config says; never `--tags`, `--delete`, `--all`, `--mirror` or a `:ref`
+deletion. `git -c`, `git config` changes and `git symbolic-ref` moving `HEAD` are refused too, since they change
+where a push goes. `permission_mode = "bypassPermissions"` is refused for the inbox, because it
 also skips Claude Code's own protection of `.claude/`. *(Added after the final review: a session could lift
 its own holds through `wm hook` or `tmux send-keys`, or sidestep them with a nested session.)*
 
@@ -224,7 +226,7 @@ there is never a second comment.
 | Already held by a workstream | `Already in WS-88 (<name>).` |
 | Repo not known to wm | `Skipped: <owner>/<repo> is not one of the repos wm knows on this machine. Add it under a code root and put the label back.` |
 
-Comments carry no hostname: on a public repo it would publish the machine's name, which often includes its owner's. The local notification says which Mac took it. If the comment fails, it is lost and the
+Comments carry no hostname: on a public repo it would publish the machine's name, which often includes its owner's. The local notification on the Mac that took it says so. If the comment fails, it is lost and the
 workstream still exists; that is logged and not retried.
 
 A local macOS notification also says what happened, through the existing `notify`.

@@ -406,6 +406,19 @@ UNATTENDED_REFUSED = [
     "tmux run-shell 'tmux send-keys -t 1 hi'",
     "tmux source-file keys.conf",
     "echo send-keys | tmux -C attach",
+    "tmux",
+    "tmux new-window 'claude --dangerously-skip-permissions'",
+    "tmux split-window",
+    "tmux display-popup -E claude",
+    "tmux neww",
+    "tmux ls \\; send-keys hi",
+    "tmux ls ';' send-keys hi",
+    "tmux -c 'wm open WS-1'",
+    "tmux -f evil.conf ls",
+    "tmux display-message -p '#(wm hook Stop)'",
+    "tmux display-message -I -t 1",
+    "tmux ls \"$X\" send-keys",
+    "tmux kill-server",
     # a session without holds
     "wm new --name x",
     "wm resume WS-1",
@@ -442,6 +455,13 @@ UNATTENDED_REFUSED = [
     "git -C acme-web push origin 'refs/tags/*'",
     "git -C acme-web push -o ci.skip origin main",
     "git push",  # not inside one of the workstream's repo folders
+    # a push that doesn't name the branch goes wherever git config says
+    "cd acme-web && git push",
+    "git -C acme-web push",
+    "git -C acme-web push origin",
+    "git -C acme-web push -u origin",
+    "git -C acme-web push origin HEAD:refs/heads/ws-1-x",
+    "git -C acme-web push origin refs/heads/ws-1-x",
     # what a plain push follows
     "git -C acme-web -c remote.origin.push=refs/heads/ws-1-x:refs/heads/main push",
     "git -c alias.p='push origin main' p",
@@ -465,23 +485,32 @@ def test_attended_sessions_are_not_refused(ctx, cmd):
 
 
 @pytest.mark.parametrize("cmd", [
-    "cd acme-web && git push",
-    "git -C acme-web push",
-    "git -C acme-web push origin",
     "git -C acme-web push origin HEAD",
+    "git -C acme-web push origin HEAD:ws-1-x",
     "git -C acme-web push -u origin ws-1-x",
     "git -C acme-web push --set-upstream origin ws-1-x",
     "git -C acme-web push --force-with-lease origin HEAD:ws-1-x",
     "git -C acme-web push -f origin ws-1-x:ws-1-x",
     "git -C acme-web push --no-verify origin +ws-1-x",
-    "git -C acme-web push origin HEAD:refs/heads/ws-1-x",
     "git -C acme-web push -o ci.skip origin ws-1-x",
     "git -C acme-web config --get remote.origin.url",
     "git -C acme-web config user.name",
     "git -C acme-web config --list",
     "git -C acme-web symbolic-ref HEAD",
     "tmux list-sessions",
+    "tmux ls",
+    "tmux -L wm list-windows -F '#W'",
+    "tmux lsw",
+    "tmux list-p",
     "tmux display-message -p '#S'",
+    "tmux display -p '#{pane_id}'",
+    "tmux show-options -g",
+    "tmux showw",
+    "tmux has-session -t WS-1",
+    "tmux capture-pane -p -t 1",
+    "tmux capturep -p",
+    "tmux -V",
+    "tmux ls; echo done",
     "wm ls",
     "wm set WS-1 --name 'a b c'",
     "wm comment WS-1 --body-file note.md",
@@ -493,3 +522,8 @@ def test_attended_sessions_are_not_refused(ctx, cmd):
 def test_unattended_allows_its_own_work(ctx, cmd):
     ctx.unattended = True
     assert guard.check_bash(cmd, ctx) is None
+
+
+def test_unattended_bare_push_says_how_to_name_the_branch(ctx):
+    ctx.unattended = True
+    assert "`git push -u origin ws-1-x`" in guard.check_bash("cd acme-web && git push", ctx)

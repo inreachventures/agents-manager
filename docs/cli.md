@@ -278,14 +278,16 @@ unattended; in any other workstream it prompts, like anything else sent in your 
 
 The rules match command text, so `wm`'s guard (its `PreToolUse` hook) also refuses, until you take over:
 
-- `tmux` commands that type or paste into a pane (`send-keys`, `paste-buffer`, `load-buffer` and their short forms,
-  `source-file`, control mode): typing into its own pane would count as you taking over;
+- every `tmux` command except reads (`list-*`, `display-message`, `show-*`, `has-session`, `capture-pane` and their
+  short forms): typing into its own pane would count as you taking over, and a new window or shell command would run
+  outside the guard;
 - `wm new`, `resume`, `open` and `unarchive`, and `claude` by any path: a new session would have no holds;
 - any command naming the workstream's `.claude/settings` files, which hold the rules;
 - `gh` or `git` run by a path rather than by name, since the rules match the name;
-- `git push` other than to its own branch: no refspec, `HEAD`, the branch name or `HEAD:<branch>` only, and never
-  `--tags`, `--delete`, `--all`, `--mirror`, `--prune` or a `:ref` deletion;
-- `git -c`, `git config` changes and `git symbolic-ref` moving `HEAD`, which could change what a plain push does.
+- `git push` other than to its own branch. The push must name it (`git push -u origin <branch>`, or `HEAD`,
+  `HEAD:<branch>`, `<branch>:<branch>`); a bare `git push` or `git push origin` goes wherever git config says, so it
+  is refused. Never `--tags`, `--delete`, `--all`, `--mirror`, `--prune` or a `:ref` deletion;
+- `git -c`, `git config` changes and `git symbolic-ref` moving `HEAD`, which could change where a push goes.
 
 `wm hook` is refused from every session, attended or not: it is for Claude Code's hooks, and a session calling it
 could fake your first prompt.

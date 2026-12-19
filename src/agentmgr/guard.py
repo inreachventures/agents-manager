@@ -175,31 +175,54 @@ def _check_wm_set(seg: list[str], ctx: Context) -> str | None:
 
 WAITS = "it waits until the user takes over the session."
 WM_NEW_SESSION = ("new", "resume", "open", "unarchive")
-# tmux commands that type or paste into a pane (aliases included); a session typing into its own pane would count as
-# the user taking it over
-TMUX_TYPING = ("send-keys", "send", "paste-buffer", "pasteb", "load-buffer", "loadb")
-_TMUX_TYPING_WORD = re.compile(r"(?<![\w-])(?:" + "|".join(map(re.escape, TMUX_TYPING)) + r")(?![\w-])")
-_TMUX_CONTROL_MODE = re.compile(r"^-[A-Za-z0-9]*C[A-Za-z0-9]*$")  # `tmux -C`: commands come from standard input
-
-
 def _wm_sub(seg: list[str]) -> str | None:
     return next((a for a in seg[1:] if not a.startswith("-")), None)
 
 
-def _tmux_types(command: str) -> bool:
-    """Whether a tmux command line could type into a pane: a typing command, also abbreviated (tmux takes any unique
-    prefix) or inside a command string (`run-shell`, `if-shell`), a sourced file, or control mode. Everything after
-    the first `tmux` counts, because `tmux a \\; send-keys` reaches the shell parser as two commands."""
-    segs = [_strip_env(seg) for seg in _segments(command)]
-    first = next((i for i, seg in enumerate(segs) if seg and os.path.basename(seg[0]) == "tmux"), None)
-    if first is None:
-        return False
-    for tok in [t for seg in segs[first:] for t in seg][1:]:
-        if _TMUX_TYPING_WORD.search(tok) or _TMUX_CONTROL_MODE.match(tok) or tok in ("source-file", "source"):
-            return True
-        if len(tok) >= 3 and any(name.startswith(tok) for name in ("send-keys", "paste-buffer", "load-buffer")):
-            return True
-    return False
+# While unattended, tmux may only read: typing into its own pane would count as the user taking over, and a new
+# window or a shell command would run outside the guard. Full names and their aliases; tmux also takes any unique
+# prefix of a full name.
+TMUX_READS = ("list-buffers", "list-clients", "list-commands", "list-keys", "list-panes", "list-sessions",
+              "list-windows", "display-message", "show-buffer", "show-environment", "show-hooks", "show-messages",
+              "show-options", "show-window-options", "has-session", "capture-pane")
+TMUX_READ_ALIASES = ("lsb", "lsc", "lscm", "lsk", "lsp", "ls", "lsw", "display", "showb", "showenv", "showmsgs",
+                     "show", "showw", "has", "capturep")
+_TMUX_SEQUENCE = re.compile(r"\\;|'[^']*;[^']*'|\"[^\"]*;[^\"]*\"")  # `\;` or a quoted `;` chains tmux commands
+_TMUX_UNSAFE_ARG = (";", "$", "`", "#(")  # a hidden `;`, an expansion, a format that runs a shell command
+
+
+def _tmux_read(word: str) -> bool:
+    return word in TMUX_READ_ALIASES or (len(word) >= 3 and any(name.startswith(word) for name in TMUX_READS))
+
+
+def _tmux_refusal(command: str) -> str | None:
+    """Why a command's tmux use is not read-only, or None. A `\\;` or quoted `;` (a tmux command sequence) reaches
+    `_segments` as a separator, so any of them next to `tmux` is refused outright."""
+    segs = [seg for seg in (_strip_env(seg) for seg in _segments(command)) if seg]
+    tmux_segs = [seg for seg in segs if os.path.basename(seg[0]) == "tmux"]
+    if not tmux_segs:
+        return None
+    refused = f"Blocked: while unattended, tmux may only list, show, display or capture; anything else {WAITS}"
+    if _TMUX_SEQUENCE.search(command):
+        return refused
+    for seg in tmux_segs:
+        args, i = seg[1:], 0
+        while i < len(args) and args[i].startswith("-"):  # tmux's own options
+            flags = args[i][1:]
+            i += 1
+            for j, c in enumerate(flags):
+                if c in "Ccf":  # control mode, a shell command, a config file
+                    return refused
+                if c in "LST":  # socket or features: the value follows
+                    i += 1 if j == len(flags) - 1 else 0
+                    break
+        if i >= len(args):
+            if "-V" in args:
+                continue
+            return refused  # bare `tmux` starts a new session
+        if not _tmux_read(args[i]) or any(t == "-I" or any(x in t for x in _TMUX_UNSAFE_ARG) for t in args[i + 1:]):
+            return refused
+    return None
 
 
 def _check_unattended(seg: list[str], prog: str) -> str | None:
@@ -218,8 +241,8 @@ def _check_unattended(seg: list[str], prog: str) -> str | None:
 
 
 def check_bash(command: str, ctx: Context) -> str | None:
-    if ctx.unattended and _tmux_types(command):
-        return f"Blocked: typing or pasting into a tmux pane would count as the user taking over; {WAITS}"
+    if ctx.unattended and (refusal := _tmux_refusal(command)):
+        return refusal
     cwd = ctx.cwd
     for seg in _segments(command):
         seg = _strip_env(seg)
@@ -317,8 +340,8 @@ def _check_push(args: list[str], git_cwd: Path, ctx: Context) -> str | None:
     if folder is None:
         return f"Blocked: `git push` runs only in this workstream's repo folders; anything else {WAITS}"
     own = ctx.branches[folder]
-    refused = (f"Blocked: this session may push only its own branch {own} (`git push`, `git push origin HEAD`, "
-               f"`git push -u origin {own}`); any other push {WAITS}")
+    refused = (f"Blocked: this session may push only its own branch {own} (`git push -u origin {own}`, "
+               f"`git push origin HEAD:{own}`); any other push {WAITS}")
     positional: list[str] = []
     i = 0
     while i < len(args):
@@ -342,17 +365,18 @@ def _check_push(args: list[str], git_cwd: Path, ctx: Context) -> str | None:
                     break
         else:
             positional.append(a)
-    if not all(_own_refspec(r, own) for r in positional[1:]):  # the first is the remote
+    refspecs = positional[1:]  # the first is the remote
+    if not refspecs:  # a bare push goes wherever git config says
+        return (f"Blocked: while unattended, name the branch: `git push -u origin {own}`. A push without one follows "
+                f"git config; {WAITS}")
+    if not all(_own_refspec(r, own) for r in refspecs):
         return refused
     return None
 
 
 def _own_refspec(refspec: str, own: str) -> bool:
-    names = {own, f"refs/heads/{own}"}
-    src, colon, dst = refspec.removeprefix("+").partition(":")
-    if not colon:
-        return src in names or src == "HEAD"
-    return (src in names or src == "HEAD") and dst in names
+    """The branch, `HEAD`, `HEAD:<branch>` or `<branch>:<branch>`; a leading `+` only forces, like `-f`."""
+    return refspec.removeprefix("+") in (own, "HEAD", f"HEAD:{own}", f"{own}:{own}")
 
 
 def _branch_msg(ctx: Context, git_cwd: Path) -> str:
