@@ -16,7 +16,8 @@ GH_WRITES: dict[str, tuple[str, ...]] = {
     # `issue comment` is held too: a session comments on its own issue through `wm comment`
     "issue": ("create", "edit", "close", "reopen", "delete", "transfer", "lock", "unlock", "pin", "unpin", "develop",
               "comment"),
-    "pr": ("close", "ready", "edit", "merge", "review", "comment", "reopen", "lock", "unlock", "update-branch"),
+    "pr": ("close", "ready", "edit", "merge", "review", "comment", "reopen", "lock", "unlock", "update-branch",
+           "revert"),
     "workflow": ("run", "enable", "disable"),
     "run": ("rerun", "cancel", "delete"),
     "repo": ("create", "delete", "edit", "rename", "archive", "unarchive", "fork", "sync", "deploy-key"),
@@ -28,6 +29,11 @@ GH_WRITES: dict[str, tuple[str, ...]] = {
     "gpg-key": ("add", "delete"),
     "codespace": ("create", "delete", "edit", "stop", "rebuild"),
     "auth": ("token",),
+    "agent-task": ("create",),
+}
+# writes one level further down: `gh repo autolink create`
+GH_NESTED_WRITES: dict[tuple[str, str], tuple[str, ...]] = {
+    ("repo", "autolink"): ("create", "delete"),
 }
 # every subcommand, reads included; `alias` and `extension` can define or run anything
 GH_ALL = ("release", "secret", "variable", "api", "gist", "alias", "extension")
@@ -49,6 +55,15 @@ def _gh_sub(group: str, sub: str) -> list[str]:
     return [*_with_args(f"gh {group} {sub}"), *_with_args(f"gh {group} * {sub}")]
 
 
+def _gh_nested(group: str, middle: str, sub: str) -> list[str]:
+    """Also with flags before either word: `gh repo -R acme/web autolink create`, `gh repo autolink -R x delete 1`."""
+    rules = []
+    for g in (f"gh {group}", f"gh {group} *"):
+        for m in (f"{middle}", f"{middle} *"):
+            rules += _with_args(f"{g} {m} {sub}")
+    return rules
+
+
 def _push_rules() -> list[str]:
     words = ["--all", "--mirror"]
     for branch in DEFAULT_BRANCHES:
@@ -68,6 +83,9 @@ def _build() -> tuple[str, ...]:
     for group, subs in GH_WRITES.items():
         for sub in subs:
             rules += _gh_sub(group, sub)
+    for (group, middle), subs in GH_NESTED_WRITES.items():
+        for sub in subs:
+            rules += _gh_nested(group, middle, sub)
     for group in GH_ALL:
         rules += _with_args(f"gh {group}")
     rules += _push_rules()

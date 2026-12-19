@@ -711,11 +711,12 @@ def claude_command(ws: db.Workstream, *, resume: bool, initial_prompt: str | Non
     cmd = [cfg.claude_cmd]
     cmd += ["--resume", ws.session_id] if resume else ["--session-id", ws.session_id]
     cmd += ["--name", ws.label]
+    launch = db.get_launch(_conn(), ws.key)
     extra = plugins.allowed_tools(ws, db.list_repos(_conn(), ws.key))
-    cmd += ["--allowedTools", ",".join(templates.allowed_tools(ws, cfg.memory_dir, extra))]
+    cmd += ["--allowedTools", ",".join(templates.allowed_tools(ws, cfg.memory_dir, extra, launch.asks_until_takeover))]
     # one memory for all workstreams (the default is per folder, so per workstream)
     cmd += ["--settings", json.dumps({"autoMemoryDirectory": str(cfg.memory_dir)})]
-    if mode := db.get_launch(_conn(), ws.key).permission_mode:
+    if mode := launch.permission_mode:
         cmd += ["--permission-mode", mode]
     if cfg.remote_control:
         cmd.append(f"--remote-control={ws.label}")  # one argument: a bare flag would take the prompt below as its name
