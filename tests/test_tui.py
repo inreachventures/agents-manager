@@ -1,5 +1,6 @@
 import asyncio
 
+import pytest
 from textual.widgets import DataTable
 
 from agentmgr import db, tmux, tui
@@ -97,3 +98,57 @@ def test_rebase_from_the_dashboard(env, monkeypatch):
 
     asyncio.run(scenario())
     assert (wt / "b.txt").exists()
+
+
+def _tick_app(monkeypatch, check, *, turned_on=True):
+    from agentmgr import config, inbox_github
+
+    if turned_on:
+        config.save_github_inbox(True, "ws-alice")
+    monkeypatch.setattr(inbox_github, "check", check)
+    app = tui.Dashboard()
+    notes = []
+    app.call_from_thread = lambda fn, *a, **k: fn(*a, **k)
+    app.notify = lambda msg, **k: notes.append((msg, k.get("severity")))
+    return app, notes
+
+
+def test_inbox_tick_skips_when_off(env, monkeypatch):
+    app, _ = _tick_app(monkeypatch, lambda s: pytest.fail("checked while off"), turned_on=False)
+    app.inbox_tick.__wrapped__(app)
+    assert app.last_inbox_pass == 0.0
+
+
+def test_inbox_tick_respects_the_interval(env, monkeypatch):
+    import time
+
+    calls = []
+    app, _ = _tick_app(monkeypatch, lambda s: calls.append(1) or [])
+    app.last_inbox_pass = time.time()
+    app.inbox_tick.__wrapped__(app)
+    assert calls == []
+    app.last_inbox_pass = 0.0
+    app.inbox_tick.__wrapped__(app)
+    assert calls == [1]
+
+
+def test_inbox_tick_swallows_busy(env, monkeypatch):
+    from agentmgr import inbox_github
+
+    def busy(settings):
+        raise inbox_github.Busy("another check is running")
+
+    app, notes = _tick_app(monkeypatch, busy)
+    app.inbox_tick.__wrapped__(app)
+    assert notes == []
+
+
+def test_inbox_tick_notifies_a_failure_once(env, monkeypatch):
+    from agentmgr import inbox
+
+    failed = inbox.Outcome("https://github.com/acme/web/issues/3", "failed", None, None, "could not start")
+    app, notes = _tick_app(monkeypatch, lambda s: [failed])
+    app.inbox_tick.__wrapped__(app)
+    app.last_inbox_pass = 0.0
+    app.inbox_tick.__wrapped__(app)
+    assert notes == [("https://github.com/acme/web/issues/3: could not start", "warning")]

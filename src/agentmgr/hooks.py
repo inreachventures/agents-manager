@@ -80,6 +80,7 @@ def _context(conn, ws: db.Workstream, payload: dict, protected: list[tuple[str, 
         branches={Path(r.worktree_path).name: r.branch for r in db.list_repos(conn, ws.key)},
         writable=[cfg.memory_dir, scratch_dir(ws)],
         protected=protected,
+        unattended=db.get_launch(conn, ws.key).asks_until_takeover,
     )
 
 

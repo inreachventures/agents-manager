@@ -7,9 +7,11 @@ Bash analysis is best-effort; the PostToolUse drift check catches what slips thr
 from __future__ import annotations
 
 import os
+import re
 import shlex
 from dataclasses import dataclass, field
-from pathlib import Path
+from fnmatch import fnmatchcase
+from pathlib import Path, PurePosixPath
 
 FILE_TOOLS = {"Edit": "file_path", "Write": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path"}
 MANAGER_FILES = ("CLAUDE.md", ".claude/settings.json")
@@ -26,6 +28,7 @@ class Context:
     writable: list[Path] = field(default_factory=list)  # also editable: shared memory, session scratchpad
     repos: list[Path] = field(default_factory=list)  # single repos outside the code roots, read-only like them
     protected: list[tuple[str, Path]] = field(default_factory=list)  # (plugin, `.wm/<plugin>`): its wm commands only
+    unattended: bool = False  # the ask rules still hold: the user has not taken the session over
 
 
 def _within(path: Path, root: Path) -> bool:
@@ -140,16 +143,155 @@ def _parse_git(args: list[str]) -> tuple[list[str], list[str]]:
     return c_paths, args[i:]
 
 
+# words before a segment's program: shell grouping and keywords (`{ wm hook; }`, `if x; then git push ...; fi`) and
+# the wrappers that run the next word as it is
+SHELL_WORDS = {"{", "}", "!", "if", "then", "elif", "else", "fi", "do", "done", "while", "until"}
+PLAIN_WRAPPERS = {"sudo", "command", "exec", "time", "nohup"}
+
+
 def _strip_env(seg: list[str]) -> list[str]:
+    """The segment from its program word on: leading assignments, shell keywords and plain wrappers skipped."""
     i = 0
-    while i < len(seg) and "=" in seg[i] and not seg[i].startswith("-") and seg[i].split("=")[0].isidentifier():
-        i += 1
-    if i < len(seg) and seg[i] in ("sudo", "command", "exec", "time", "nohup"):
-        i += 1
+    while i < len(seg):
+        word = seg[i]
+        if word in SHELL_WORDS or word in PLAIN_WRAPPERS or (
+                "=" in word and not word.startswith("-") and word.split("=")[0].isidentifier()):
+            i += 1
+        else:
+            break
     return seg[i:]
 
 
+def _substitutions(command: str) -> list[str]:
+    """The commands inside `$(...)` and backticks, quoted or not; best-effort, without a full shell parser."""
+    found = re.findall(r"`([^`]*)`", command)
+    start = 0
+    while (open_at := command.find("$(", start)) != -1:
+        depth, i = 1, open_at + 2
+        while i < len(command) and depth:
+            depth += {"(": 1, ")": -1}.get(command[i], 0)
+            i += 1
+        found.append(command[open_at + 2:i - 1] if depth == 0 else command[open_at + 2:])
+        start = open_at + 2
+    return found
+
+
+# environment variables that redirect git to another repository or config, like `git -c`
+_GIT_ENV = re.compile(r"^(?:GIT_DIR|GIT_WORK_TREE|GIT_COMMON_DIR|GIT_CONFIG\w*)=")
+
+
+def _check_wm_comment(seg: list[str], ctx: Context) -> str | None:
+    """`wm comment` posts to the issue of the workstream it names; a session may name only its own, and the key must
+    come first so no option value can stand in for it."""
+    if seg[1:2] == ["comment"] and (len(seg) < 3 or seg[2].upper() != ctx.ws_key.upper()):
+        return (f"Blocked: this session may comment only on its own issue: `wm comment {ctx.ws_key} --body-file "
+                "<path>`, with the key right after `comment`.")
+    return None
+
+
+SET_HELD_OPTIONS = ("--external-id", "--remove-external-id", "--clear-launch")
+
+
+def _check_wm_set(seg: list[str], ctx: Context) -> str | None:
+    """Until the user takes over, `wm set` may not change the workstream's external ids (which decide where
+    `wm comment` posts) or its launch settings (the held list)."""
+    if ctx.unattended and seg[1:2] == ["set"] and any(
+            a == o or a.startswith(o + "=") for a in seg[2:] for o in SET_HELD_OPTIONS):
+        return ("Blocked: --external-id, --remove-external-id and --clear-launch change what this session may do; "
+                "they wait until the user takes over the session.")
+    return None
+
+
+WAITS = "it waits until the user takes over the session."
+WM_NEW_SESSION = ("new", "resume", "open", "unarchive")
+def _wm_sub(seg: list[str]) -> str | None:
+    return next((a for a in seg[1:] if not a.startswith("-")), None)
+
+
+# While unattended, tmux may only read: typing into its own pane would count as the user taking over, and a new
+# window or a shell command would run outside the guard. Full names and their aliases; tmux also takes any unique
+# prefix of a full name.
+TMUX_READS = ("list-buffers", "list-clients", "list-commands", "list-keys", "list-panes", "list-sessions",
+              "list-windows", "display-message", "show-buffer", "show-environment", "show-hooks", "show-messages",
+              "show-options", "show-window-options", "has-session", "capture-pane")
+TMUX_READ_ALIASES = ("lsb", "lsc", "lscm", "lsk", "lsp", "ls", "lsw", "display", "showb", "showenv", "showmsgs",
+                     "show", "showw", "has", "capturep")
+_TMUX_SEQUENCE = re.compile(r"\\;|'[^']*;[^']*'|\"[^\"]*;[^\"]*\"")  # `\;` or a quoted `;` chains tmux commands
+_TMUX_UNSAFE_ARG = (";", "$", "`", "#(")  # a hidden `;`, an expansion, a format that runs a shell command
+
+
+def _tmux_read(word: str) -> bool:
+    return word in TMUX_READ_ALIASES or (len(word) >= 3 and any(name.startswith(word) for name in TMUX_READS))
+
+
+def _tmux_refusal(command: str) -> str | None:
+    """Why a command's tmux use is not read-only, or None. A `\\;` or quoted `;` (a tmux command sequence) reaches
+    `_segments` as a separator, so any of them next to `tmux` is refused outright."""
+    segs = [seg for seg in (_strip_env(seg) for seg in _segments(command)) if seg]
+    tmux_segs = [seg for seg in segs if os.path.basename(seg[0]) == "tmux"]
+    if not tmux_segs:
+        return None
+    refused = f"Blocked: while unattended, tmux may only list, show, display or capture; anything else {WAITS}"
+    if _TMUX_SEQUENCE.search(command):
+        return refused
+    for seg in tmux_segs:
+        args, i = seg[1:], 0
+        while i < len(args) and args[i].startswith("-"):  # tmux's own options
+            flags = args[i][1:]
+            i += 1
+            for j, c in enumerate(flags):
+                if c in "Ccf":  # control mode, a shell command, a config file
+                    return refused
+                if c in "LST":  # socket or features: the value follows
+                    i += 1 if j == len(flags) - 1 else 0
+                    break
+        if i >= len(args):
+            if "-V" in args:
+                continue
+            return refused  # bare `tmux` starts a new session
+        if not _tmux_read(args[i]) or any(t == "-I" or any(x in t for x in _TMUX_UNSAFE_ARG) for t in args[i + 1:]):
+            return refused
+    return None
+
+
+def _check_unattended(seg: list[str], prog: str) -> str | None:
+    """Ways around the ask rules, which match command text: refused until the user takes the session over."""
+    if "/" in seg[0] and prog in ("gh", "git"):
+        return (f"Blocked: run {prog} by name, not by path ({seg[0]}): the held commands are matched by name. "
+                f"By path {WAITS}")
+    if prog == "claude":
+        return f"Blocked: a nested `claude` session would not keep this session's holds; {WAITS}"
+    if prog == "wm" and (sub := _wm_sub(seg)) in WM_NEW_SESSION:
+        return f"Blocked: `wm {sub}` would start a session without this session's holds; {WAITS}"
+    if any(_names_claude_settings(tok) for tok in seg):
+        return ("Blocked: the workstream's .claude/settings files hold this session's ask rules; anything naming them "
+                "or the .claude folder " + WAITS)
+    if any(c in seg[0] for c in "$`"):
+        return f"Blocked: a program named by an expansion ({seg[0]}) can't be checked; {WAITS}"
+    return None
+
+
+def _names_claude_settings(token: str) -> bool:
+    """A path through a `.claude` folder to its settings files, a glob that could match them, or the folder itself
+    (a `cd` into it would leave the files named by their bare names)."""
+    parts = PurePosixPath(token).parts
+    for i, part in enumerate(parts):
+        if fnmatchcase(".claude", part):
+            after = parts[i + 1] if i + 1 < len(parts) else None
+            if after is None or after.startswith("settings") or any(
+                    fnmatchcase(name, after) for name in ("settings.json", "settings.local.json")):
+                return True
+    return False
+
+
 def check_bash(command: str, ctx: Context) -> str | None:
+    for inner in _substitutions(command):  # `echo "$(wm hook Stop)"` runs `wm hook` all the same
+        if refusal := check_bash(inner, ctx):
+            return refusal
+    if ctx.unattended and (refusal := _tmux_refusal(command)):
+        return refusal
+    if ctx.unattended and any(_GIT_ENV.match(tok) for seg in _segments(command) for tok in seg):
+        return f"Blocked: setting GIT_DIR, GIT_WORK_TREE, GIT_COMMON_DIR or GIT_CONFIG* redirects git; {WAITS}"
     cwd = ctx.cwd
     for seg in _segments(command):
         seg = _strip_env(seg)
@@ -157,6 +299,12 @@ def check_bash(command: str, ctx: Context) -> str | None:
             continue
         prog = os.path.basename(seg[0])
 
+        if prog == "wm" and _wm_sub(seg) == "hook":
+            return "Blocked: `wm hook` is run by Claude Code's hooks, never from a session."
+        if ctx.unattended and (refusal := _check_unattended(seg, prog)):
+            return refusal
+        if prog == "wm" and (refusal := _check_wm_comment(seg, ctx) or _check_wm_set(seg, ctx)):
+            return refusal
         if prog in ("cd", "pushd") and len(seg) > 1:
             target = _abs(seg[1], cwd)
             if _in_code_roots(target, ctx):
@@ -176,6 +324,9 @@ def check_bash(command: str, ctx: Context) -> str | None:
         if not rest:
             continue
         sub, sub_args = rest[0], rest[1:]
+        if ctx.unattended and (refusal := _check_git_unattended(seg[1:len(seg) - len(rest)], sub, sub_args, git_cwd,
+                                                                ctx)):
+            return refusal
         if _in_code_roots(git_cwd, ctx) and sub not in READ_ONLY_GIT:
             return f"Blocked: `git {sub}` would run in an original checkout ({git_cwd}). " + redirect(git_cwd, ctx)
         if sub == "clone":
@@ -200,8 +351,85 @@ def check_bash(command: str, ctx: Context) -> str | None:
     return None
 
 
+def _worktree(ctx: Context, git_cwd: Path) -> str | None:
+    """The workstream worktree folder a git command runs in, if any."""
+    return next((f for f in ctx.branches if _within(git_cwd, ctx.folder / f)), None)
+
+
+PUSH_REFUSED = ("tags", "follow-tags", "delete", "all", "mirror", "prune", "recurse-submodules")  # submodules push too
+PUSH_VALUE_OPTIONS = ("--push-option", "--repo", "--receive-pack", "--exec")  # take the next word as their value
+CONFIG_READS = ("--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color", "--get-colorbool", "-l",
+                "--list", "get", "list")
+CONFIG_WRITES = ("--add", "--replace-all", "--unset", "--unset-all", "--rename-section", "--remove-section", "-e",
+                 "--edit", "set", "unset", "rename-section", "remove-section", "edit")
+
+
+def _check_git_unattended(git_opts: list[str], sub: str, args: list[str], git_cwd: Path,
+                          ctx: Context) -> str | None:
+    """Git that could push somewhere other than the workstream's own branch: a push naming another ref, or a
+    change to the config or HEAD that a plain `git push` then follows."""
+    if any(o == "-c" or o.startswith("--config-env") for o in git_opts):
+        return f"Blocked: `git -c` can redefine what a git command does (an alias, where a push goes); {WAITS}"
+    if sub == "config":
+        positional = [a for a in args if not a.startswith("-")]
+        reads = set(args) & set(CONFIG_READS) or (positional[:1] and positional[0] in ("get", "list"))
+        if set(args) & set(CONFIG_WRITES) or (positional[:1] and positional[0] in CONFIG_WRITES) or (
+                not reads and len(positional) >= 2):
+            return f"Blocked: changing git config (aliases, remotes, push settings) {WAITS}"
+    if sub == "symbolic-ref" and (len([a for a in args if not a.startswith("-")]) >= 2
+                                  or set(args) & {"-d", "--delete"}):
+        return f"Blocked: moving HEAD to another branch {WAITS}"
+    if sub == "push":
+        return _check_push(args, git_cwd, ctx)
+    return None
+
+
+def _check_push(args: list[str], git_cwd: Path, ctx: Context) -> str | None:
+    folder = _worktree(ctx, git_cwd)
+    if folder is None:
+        return f"Blocked: `git push` runs only in this workstream's repo folders; anything else {WAITS}"
+    own = ctx.branches[folder]
+    refused = (f"Blocked: this session may push only its own branch {own} (`git push -u origin {own}`, "
+               f"`git push origin HEAD:{own}`); any other push {WAITS}")
+    positional: list[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a == "--":
+            positional += args[i:]
+            break
+        if a.startswith("--"):
+            name = a[2:].split("=", 1)[0]
+            if name and any(o.startswith(name) for o in PUSH_REFUSED):  # git takes unique prefixes: `--m` is --mirror
+                return refused
+            if a in PUSH_VALUE_OPTIONS:
+                i += 1
+        elif a.startswith("-") and a != "-":
+            for j, c in enumerate(a[1:], 1):
+                if c == "d":
+                    return refused
+                if c == "o":  # `-o value` or `-ovalue`
+                    i += 1 if j == len(a) - 1 else 0
+                    break
+        else:
+            positional.append(a)
+    refspecs = positional[1:]  # the first is the remote
+    if not refspecs:  # a bare push goes wherever git config says
+        return (f"Blocked: while unattended, name the branch: `git push -u origin {own}`. A push without one follows "
+                f"git config; {WAITS}")
+    if not all(_own_refspec(r, own) for r in refspecs):
+        return refused
+    return None
+
+
+def _own_refspec(refspec: str, own: str) -> bool:
+    """The branch, `HEAD`, `HEAD:<branch>` or `<branch>:<branch>`; a leading `+` only forces, like `-f`."""
+    return refspec.removeprefix("+") in (own, "HEAD", f"HEAD:{own}", f"{own}:{own}")
+
+
 def _branch_msg(ctx: Context, git_cwd: Path) -> str:
-    folder = next((f for f in ctx.branches if _within(git_cwd, ctx.folder / f)), None)
+    folder = _worktree(ctx, git_cwd)
     expected = f" Stay on {ctx.branches[folder]}." if folder else ""
     return (
         f"Blocked: switching branches is not allowed in workstream worktrees.{expected} "

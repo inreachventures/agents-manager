@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 import SwiftUI
 
 @main
@@ -129,6 +130,10 @@ private struct CheckForUpdatesView: View {
     }
 }
 
+private struct InboxLabelSuggestion: Decodable {
+    var label: String?
+}
+
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @AppStorage("wmPath") private var wmPath = ""
@@ -137,6 +142,15 @@ struct SettingsView: View {
     @State private var remoteControl = false
     @State private var remoteControlError: String?
     @State private var savingRemoteControl = false
+    @State private var inboxEnabled = false
+    @State private var inboxLabel = ""
+    @State private var savedInboxLabel = ""
+    @FocusState private var labelFocused: Bool
+    @State private var inboxProblems: [String] = []
+    @State private var inboxError: String?
+    @State private var savingInbox = false
+    @State private var openAtLogin = SMAppService.mainApp.status == .enabled
+    @State private var openAtLoginError: String?
 
     var body: some View {
         TabView {
@@ -179,6 +193,27 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 if let remoteControlError { Text(remoteControlError).font(.caption).foregroundStyle(.red) }
+                Toggle("Open Workstreams at login", isOn: Binding(
+                    get: { openAtLogin },
+                    set: { setOpenAtLogin($0) }))
+                if let openAtLoginError { Text(openAtLoginError).font(.caption).foregroundStyle(.red) }
+                Toggle("Start workstreams from GitHub issues", isOn: Binding(
+                    get: { inboxEnabled },
+                    set: { saveInbox(enabled: $0) }))
+                    .disabled(savingInbox || (!inboxEnabled && inboxLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                TextField("Label", text: $inboxLabel)
+                    .focused($labelFocused)
+                    .onSubmit { saveInbox(enabled: inboxEnabled) }
+                    .onChange(of: labelFocused) { _, focused in
+                        if !focused { saveInbox(enabled: inboxEnabled) }
+                    }
+                    .disabled(savingInbox)
+                Text("Only issues you wrote, assigned to you and labelled by you, in repos wm knows. Create the "
+                     + "label in each repo you use it in. Other options are in config.toml.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                ForEach(inboxProblems, id: \.self) { Text($0).font(.caption).foregroundStyle(.red) }
+                if let inboxError { Text(inboxError).font(.caption).foregroundStyle(.red) }
                 let bundled = ShellEnvironment.bundledWM
                 TextField("wm executable", text: $wmPath,
                           prompt: Text(bundled == nil ? "found on your PATH" : "the one inside this app"))
@@ -200,7 +235,16 @@ struct SettingsView: View {
             }
             .tabItem { Label("wm", systemImage: "gearshape") }
             .task {
-                if let info: SetupInfo = try? await model.backend.call("setup") { remoteControl = info.remoteControl ?? false }
+                openAtLogin = SMAppService.mainApp.status == .enabled
+                if let info: SetupInfo = try? await model.backend.call("setup") {
+                    remoteControl = info.remoteControl ?? false
+                    applyInbox(info.githubInbox)
+                }
+                if inboxLabel.isEmpty,
+                   let suggestion: InboxLabelSuggestion = try? await model.backend.call("inbox_suggest_label"),
+                   inboxLabel.isEmpty {
+                    inboxLabel = suggestion.label ?? ""
+                }
             }
 
             PluginsSettings()
@@ -208,6 +252,45 @@ struct SettingsView: View {
         }
         .padding(20)
         .frame(width: 520)
+    }
+
+    private func applyInbox(_ info: GitHubInboxInfo?) {
+        inboxEnabled = info?.enabled ?? false
+        inboxLabel = info?.label ?? ""
+        savedInboxLabel = inboxLabel
+        inboxProblems = info?.problems ?? []
+    }
+
+    /// Show the flip at once, save it, and put the switch back if the save fails (the typed label stays).
+    private func saveInbox(enabled: Bool) {
+        guard !savingInbox else { return }
+        let before = inboxEnabled
+        let label = inboxLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard enabled != before || label != savedInboxLabel else { return }
+        inboxEnabled = enabled
+        inboxError = nil
+        savingInbox = true
+        Task {
+            defer { savingInbox = false }
+            do {
+                let saved: SetupInfo = try await model.backend.call(
+                    "save_github_inbox", ["enabled": enabled, "label": label])
+                applyInbox(saved.githubInbox)
+            } catch {
+                inboxEnabled = before
+                inboxError = error.localizedDescription
+            }
+        }
+    }
+
+    private func setOpenAtLogin(_ on: Bool) {
+        openAtLoginError = nil
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        } catch {
+            openAtLoginError = error.localizedDescription
+        }
+        openAtLogin = SMAppService.mainApp.status == .enabled
     }
 
     /// Show the flip at once, save it, and put the switch back if the save fails.

@@ -14,7 +14,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import claudetrust, db, gitops, naming, plugins, repos, templates, tmux
-from .config import Config, get_config
+from .config import PERMISSION_MODES, Config, get_config
 
 
 class WorkstreamError(RuntimeError):
@@ -156,9 +156,7 @@ def split_repo_query(query: str) -> tuple[str, str | None]:
 
 TASK_FILE_PROMPT = f"{templates.TASK_FILE} is written. Start on it now."
 
-# The choices `claude --help` lists for --permission-mode (checked against Claude Code 2.1). Checked here so a typo
-# fails before a workstream is made instead of killing its session; update this when claude adds or drops a mode.
-PERMISSION_MODES = ("acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan")
+# PERMISSION_MODES lives in config (the inbox settings validate against it too) and is re-exported here.
 
 
 def check_permission_mode(mode: str) -> None:
@@ -373,6 +371,25 @@ def take_over(conn, ws: db.Workstream, prompt: str) -> bool:
 
 
 # ---------------------------------------------------------------------------- set
+
+
+def comment(key: str, body: str) -> str:
+    """Post `body` on the GitHub issue that started the workstream: the first `github:<owner>/<repo>#<n>` id it holds.
+    The target comes from the database and never from the caller. Returns what `gh` printed (the comment's URL)."""
+    from . import gh, holds
+
+    if not body.strip():
+        raise WorkstreamError("the comment is empty")
+    conn = _conn()
+    ws = require(conn, key)
+    ref = next((i for i in db.get_external_ids(conn, ws.key) if holds.parse_issue_id(i)), None)
+    if ref is None:
+        raise WorkstreamError(f"workstream {ws.key} holds no GitHub issue id")
+    repo, number = holds.parse_issue_id(ref)  # type: ignore[misc]
+    proc = gh.run(["issue", "comment", str(number), "--repo", repo, "--body-file", "-"], stdin=body)
+    if proc.returncode != 0:
+        raise WorkstreamError(f"gh could not comment on {ref}: {(proc.stderr or proc.stdout).strip()}")
+    return proc.stdout.strip()
 
 
 def set_(key: str, name: str | None = None, ticket: str | None = None, external_id: str | None = None,
@@ -694,11 +711,12 @@ def claude_command(ws: db.Workstream, *, resume: bool, initial_prompt: str | Non
     cmd = [cfg.claude_cmd]
     cmd += ["--resume", ws.session_id] if resume else ["--session-id", ws.session_id]
     cmd += ["--name", ws.label]
+    launch = db.get_launch(_conn(), ws.key)
     extra = plugins.allowed_tools(ws, db.list_repos(_conn(), ws.key))
-    cmd += ["--allowedTools", ",".join(templates.allowed_tools(ws, cfg.memory_dir, extra))]
+    cmd += ["--allowedTools", ",".join(templates.allowed_tools(ws, cfg.memory_dir, extra, launch.asks_until_takeover))]
     # one memory for all workstreams (the default is per folder, so per workstream)
     cmd += ["--settings", json.dumps({"autoMemoryDirectory": str(cfg.memory_dir)})]
-    if mode := db.get_launch(_conn(), ws.key).permission_mode:
+    if mode := launch.permission_mode:
         cmd += ["--permission-mode", mode]
     if cfg.remote_control:
         cmd.append(f"--remote-control={ws.label}")  # one argument: a bare flag would take the prompt below as its name

@@ -1,6 +1,12 @@
 import AppKit
 import SwiftUI
 
+struct GitHubInboxInfo: Decodable {
+    var enabled: Bool
+    var label: String?
+    var problems: [String]
+}
+
 struct SetupInfo: Decodable {
     var codeRoots: [String]
     var repos: [String]
@@ -11,6 +17,8 @@ struct SetupInfo: Decodable {
     var problems: [String]
     /// Absent from an older wm, which reads as off.
     var remoteControl: Bool?
+    /// Absent from an older wm, which reads as off.
+    var githubInbox: GitHubInboxInfo?
 
     static let claudeHint = "Claude Code isn't installed: see claude.com/claude-code"
 

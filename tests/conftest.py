@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from agentmgr import config
+from agentmgr import config, inbox_github
 
 
 def sh(cwd, *args):
@@ -23,6 +23,13 @@ def make_repo(root: Path, origins: Path, name: str) -> Path:
     clone = root / name
     sh(root, "git", "clone", "-q", str(bare), str(clone))
     return clone
+
+
+@pytest.fixture(autouse=True)
+def no_github(monkeypatch):
+    """No test reaches GitHub: gh "fails" unless the test replaces inbox_github.gh itself."""
+    monkeypatch.setattr("agentmgr.inbox_github.gh", lambda args: inbox_github.GhResult(1, "", "gh is stubbed in tests"))
+    monkeypatch.setattr("agentmgr.server._login", None)
 
 
 @pytest.fixture
