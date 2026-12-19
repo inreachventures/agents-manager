@@ -472,6 +472,14 @@ def doctor() -> None:
         typer.echo("Plugins")
         for problem in problems:
             typer.secho(f"! {problem}", fg="yellow")
+    from .config import load_github_inbox
+
+    inbox_settings, inbox_problems = load_github_inbox()
+    for problem in inbox_problems:  # an enabled inbox with a bad value is switched off, so these show regardless
+        typer.secho(f"! github_inbox: {problem}", fg="yellow")
+    if inbox_settings.enabled and shutil.which("gh") and subprocess.run(
+            ["gh", "auth", "status", "--hostname", "github.com"], capture_output=True).returncode != 0:
+        typer.secho("! gh is not logged in to github.com", fg="yellow")
     if not ok:
         raise typer.Exit(1)
 
@@ -546,6 +554,40 @@ def next_(
         tmux.run("display-message", *(["-c", client] if client else []), "nothing needs you", check=False)
         return
     tmux.switch_client(candidates[0].key, client)
+
+
+inbox_app = typer.Typer(help="Start workstreams from GitHub issues.", no_args_is_help=True,
+                        context_settings={"help_option_names": ["-h", "--help"]})
+app.add_typer(inbox_app, name="inbox")
+
+
+@inbox_app.command("check")
+def inbox_check(
+    as_json: Annotated[bool, typer.Option("--json", help="Print the outcomes as a JSON list.")] = False,
+) -> None:
+    """One pass over your GitHub issues: start a workstream for each new one you wrote, are assigned and labelled."""
+    import dataclasses
+    import json
+
+    from . import inbox_github
+    from .config import load_github_inbox
+
+    settings, _ = load_github_inbox()
+    if not settings.active:
+        typer.echo("GitHub inbox is off")
+        return
+    try:
+        outcomes = inbox_github.check(settings)
+    except inbox_github.Busy:
+        typer.echo("another check is running")
+        return
+    except inbox_github.GhError as e:
+        typer.secho(str(e), fg="red", err=True)
+        raise typer.Exit(1) from None
+    if as_json:
+        typer.echo(json.dumps([dataclasses.asdict(o) for o in outcomes], indent=2))
+    for o in outcomes if not as_json else []:
+        typer.echo(f"{o.kind} {o.url} {o.key or '-'} {o.detail}")
 
 
 plugins_app = typer.Typer(

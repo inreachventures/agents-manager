@@ -4,7 +4,7 @@ import subprocess
 
 import pytest
 
-from agentmgr import db, server, tmux, view
+from agentmgr import db, inbox_github, server, tmux, view
 from agentmgr import workstream as ws_mod
 
 
@@ -304,3 +304,38 @@ def test_a_terminal_showing_the_session_marks_it_seen_at_once(env, capsys):
     assert not db.unseen(conn, db.get_workstream(conn, ws.key))
     db.set_status(conn, ws.key, db.WORKING)
     assert not db.unseen(conn, db.get_workstream(conn, ws.key))  # not waiting
+
+
+def test_save_github_inbox_round_trip(env):
+    srv = server.Server(io.StringIO())
+    out = srv.rpc_save_github_inbox(True, "ws-alice")
+    assert out["github_inbox"]["enabled"] is True
+    assert out["github_inbox"]["label"] == "ws-alice"
+    assert out["github_inbox"]["suggested_label"] is None  # gh is stubbed to fail
+    with pytest.raises(ValueError):
+        srv.rpc_save_github_inbox(True, "")
+    assert srv.rpc_save_github_inbox(False, "")["github_inbox"]["enabled"] is False
+
+
+def test_setup_suggests_a_label_from_the_gh_login(env, monkeypatch):
+    monkeypatch.setattr("agentmgr.inbox_github.gh", lambda args: inbox_github.GhResult(0, "Alice\n", ""))
+    assert server.setup()["github_inbox"]["suggested_label"] == "ws-alice"
+
+
+def test_inbox_notices_once(env, monkeypatch):
+    from agentmgr import config, inbox
+
+    config.save_github_inbox(True, "ws-alice")
+    srv = server.Server(io.StringIO())
+    failed = inbox.Outcome("https://github.com/acme/web/issues/3", "failed", None, None, "could not start")
+    monkeypatch.setattr(inbox_github, "check", lambda settings: [failed])
+    assert srv.inbox_pass() == config.load_github_inbox()[0].interval_seconds
+    srv.inbox_pass()
+    notices = [json.loads(line) for line in srv.out.getvalue().splitlines()]
+    assert [(n["data"]["level"], n["data"]["message"]) for n in notices] == [
+        ("warning", "https://github.com/acme/web/issues/3: could not start")]
+
+
+def test_inbox_pass_when_off_does_not_check(env, monkeypatch):
+    monkeypatch.setattr(inbox_github, "check", lambda settings: pytest.fail("checked while off"))
+    assert server.Server(io.StringIO()).inbox_pass() == server.INBOX_IDLE_SECONDS
