@@ -1,4 +1,5 @@
 import json
+import shutil
 
 from typer.testing import CliRunner
 
@@ -94,3 +95,11 @@ def test_doctor_reports_gh_logged_out(env, monkeypatch):
     result = runner.invoke(app, ["doctor"])
     assert "! gh is not logged in to github.com" in result.output
     assert ["gh", "auth", "status", "--hostname", "github.com"] in calls
+
+
+def test_doctor_reports_gh_missing(env, monkeypatch):
+    turn_on()
+    real = shutil.which
+    monkeypatch.setattr("shutil.which", lambda cmd: None if cmd == "gh" else real(cmd))
+    result = runner.invoke(app, ["doctor"])
+    assert "! gh is not installed; the GitHub inbox needs it" in result.output

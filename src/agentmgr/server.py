@@ -217,18 +217,7 @@ def _scan(cfg: Config) -> dict:
     return {"found": [r.name for r in found], "problems": problems}
 
 
-_login: str | None = None  # the gh login, kept for the server's life once a lookup succeeds
-
-
-def _suggested_label() -> str | None:
-    """`ws-<gh login>`, lower-cased, or None when gh can't say who is logged in."""
-    global _login
-    if _login is None:
-        try:
-            _login = inbox_github.me()
-        except inbox_github.GhError:
-            return None
-    return f"ws-{_login}".lower()
+_login: str | None = None  # the gh login, kept for the server's life once rpc_inbox_suggest_label has it
 
 
 def setup() -> dict:
@@ -240,7 +229,7 @@ def setup() -> dict:
         "workstreams_dir": str(cfg.workstreams_dir), "config_file": str(cfg.config_file),
         "remote_control": cfg.remote_control,
         "github_inbox": {"enabled": inbox_settings.enabled, "label": inbox_settings.label,
-                         "problems": inbox_problems, "suggested_label": _suggested_label()},
+                         "problems": inbox_problems},
         "from_env": "AGENTMGR_CODE_ROOTS" in os.environ,  # the file's code_roots don't apply then
         # claude: the command sessions run, as New and Resume check it
         "tools": {"claude": shutil.which(cfg.claude_cmd), **{t: shutil.which(t) for t in ("tmux", "git", "gh")}},
@@ -668,6 +657,16 @@ class Server:
         for turning it on without one."""
         save_github_inbox(bool(enabled), label if enabled or label else None)
         return setup()
+
+    def rpc_inbox_suggest_label(self) -> dict:
+        """`ws-<gh login>`, lower-cased, or None when gh can't say who is logged in. Only a success is kept."""
+        global _login
+        if _login is None:
+            try:
+                _login = inbox_github.me()
+            except inbox_github.GhError:
+                return {"label": None}
+        return {"label": f"ws-{_login}".lower()}
 
     def rpc_inbox_check(self) -> dict:
         """One pass now (the app calls it at launch and on wake). Raises if the search fails."""

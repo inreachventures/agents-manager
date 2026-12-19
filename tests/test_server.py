@@ -309,15 +309,24 @@ def test_save_github_inbox_round_trip(env):
     out = srv.rpc_save_github_inbox(True, "ws-alice")
     assert out["github_inbox"]["enabled"] is True
     assert out["github_inbox"]["label"] == "ws-alice"
-    assert out["github_inbox"]["suggested_label"] is None  # gh is stubbed to fail
     with pytest.raises(ValueError):
         srv.rpc_save_github_inbox(True, "")
     assert srv.rpc_save_github_inbox(False, "")["github_inbox"]["enabled"] is False
 
 
-def test_setup_suggests_a_label_from_the_gh_login(env, monkeypatch):
+def test_suggest_label_caches_only_a_success(env, monkeypatch):
+    srv = server.Server(io.StringIO())
+    assert srv.rpc_inbox_suggest_label() == {"label": None}  # gh is stubbed to fail
+    assert server._login is None
     monkeypatch.setattr("agentmgr.inbox_github.gh", lambda args: inbox_github.GhResult(0, "Alice\n", ""))
-    assert server.setup()["github_inbox"]["suggested_label"] == "ws-alice"
+    assert srv.rpc_inbox_suggest_label() == {"label": "ws-alice"}
+    monkeypatch.setattr("agentmgr.inbox_github.gh", lambda args: pytest.fail("looked up twice"))
+    assert srv.rpc_inbox_suggest_label() == {"label": "ws-alice"}
+
+
+def test_setup_does_not_call_gh(env, monkeypatch):
+    monkeypatch.setattr("agentmgr.inbox_github.gh", lambda args: pytest.fail("setup called gh"))
+    assert "suggested_label" not in server.setup()["github_inbox"]
 
 
 def test_inbox_notices_once(env, monkeypatch):

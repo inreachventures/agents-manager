@@ -115,6 +115,7 @@ class Dashboard(App):
         self.rows: list[view.Row] = []
         self.last_pr_refresh = 0.0
         self.last_inbox_pass = 0.0
+        self.inbox_noticed: set[tuple[str, str]] = set()  # (url, detail) shown once for the dashboard's life
         self.show_archived = False
 
     def compose(self) -> ComposeResult:
@@ -159,11 +160,20 @@ class Dashboard(App):
             return
         self.last_inbox_pass = time.time()
         try:
-            inbox_github.check(settings)
+            outcomes = inbox_github.check(settings)
         except inbox_github.Busy:
-            pass
+            return
         except inbox_github.GhError as e:
-            self.call_from_thread(self.notify, str(e), severity="warning")
+            self.inbox_warn("GitHub inbox", str(e))
+            return
+        for o in outcomes:
+            if o.kind in ("failed", "ignored"):
+                self.inbox_warn(o.url, o.detail)
+
+    def inbox_warn(self, url: str, detail: str) -> None:
+        if (url, detail) not in self.inbox_noticed:
+            self.inbox_noticed.add((url, detail))
+            self.call_from_thread(self.notify, f"{url}: {detail}", severity="warning")
 
     def refresh_prs(self) -> None:
         conn = db.connect()
