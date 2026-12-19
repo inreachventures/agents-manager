@@ -33,6 +33,11 @@ query($owner: String!, $name: String!, $number: Int!) {
       author { login }
       editor { login }
       assignees(first: 50) { nodes { login } }
+      userContentEdits(first: 100) { totalCount nodes { editor { login } } }
+      renames: timelineItems(last: 20, itemTypes: [RENAMED_TITLE_EVENT]) {
+        totalCount
+        nodes { ... on RenamedTitleEvent { actor { login } } }
+      }
       timelineItems(last: 20, itemTypes: [LABELED_EVENT]) {
         nodes { ... on LabeledEvent { label { name } actor { login } } }
       }
@@ -134,6 +139,22 @@ def vet(owner: str, name: str, number: int, label: str, login: str) -> tuple[dic
     editor = (issue.get("editor") or {}).get("login")
     if editor is not None and not _same(editor, login):
         return None, f"the body was edited by {editor}"
+    edits = issue.get("userContentEdits") or {}
+    edit_nodes = edits.get("nodes") or []
+    if not isinstance(edits.get("totalCount"), int) or edits["totalCount"] > len(edit_nodes):
+        return None, "the body's edit history could not be read in full"
+    for e in edit_nodes:
+        who = ((e or {}).get("editor") or {}).get("login")
+        if not _same(who, login):
+            return None, f"the body was edited by {who or 'someone unknown'}"
+    renames = issue.get("renames") or {}
+    rename_nodes = renames.get("nodes") or []
+    if not isinstance(renames.get("totalCount"), int) or renames["totalCount"] > len(rename_nodes):
+        return None, "the title's rename history could not be read in full"
+    for e in rename_nodes:
+        who = ((e or {}).get("actor") or {}).get("login")
+        if not _same(who, login):
+            return None, f"the title was changed by {who or 'someone unknown'}"
     return issue, None
 
 
@@ -174,7 +195,9 @@ def _handle(issue: dict, owner: str, name: str, number: int, wm_repo: str | None
     if claimed == "taken":
         return inbox.Outcome(url, "taken", None, None, "claimed by another pass")
     if claimed == "error":
-        return inbox.Outcome(url, "failed", None, None, "could not remove the label; will retry next pass")
+        return inbox.Outcome(url, "failed", None, None,
+                             "could not remove the label (it may already be gone; check the issue); "
+                             "will retry next pass")
     if wm_repo is None:
         text = (f"Skipped: {slug} is not one of the repos wm knows on {hostname()}. "
                 "Add it under a code root and put the label back.")
@@ -214,7 +237,6 @@ def check(settings: GithubInbox, launch: bool = True) -> list[inbox.Outcome]:
         except BlockingIOError:
             raise Busy("another check is running") from None
         login = me()
-        known = repo_map()
         outcomes: list[inbox.Outcome] = []
         vetted: list[tuple[dict, str, str, int]] = []
         for found in search(label):
@@ -232,6 +254,7 @@ def check(settings: GithubInbox, launch: bool = True) -> list[inbox.Outcome]:
             vetted.append((issue, owner, name, number))
             if len(vetted) == MAX_PER_PASS:
                 break
+        known = repo_map() if vetted else {}
         for issue, owner, name, number in vetted:
             outcomes.append(_handle(issue, owner, name, number, known.get(f"{owner}/{name}".lower()), label,
                                     settings, launch))
