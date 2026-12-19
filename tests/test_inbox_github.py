@@ -18,9 +18,13 @@ def _settings(**kw):
 
 
 def _issue(author=LOGIN, assignees=(LOGIN,), editor=None, events=((LOGIN, "ws-alice"),), title="Fix the login loop",
-           body="Steps"):
+           body="Steps", edits=(LOGIN,), renames=(), edit_total=None, rename_total=None):
     return {"title": title, "body": body, "url": "", "author": {"login": author} if author else None,
             "editor": {"login": editor} if editor else None,
+            "userContentEdits": {"totalCount": len(edits) if edit_total is None else edit_total,
+                                 "nodes": [{"editor": {"login": w} if w else None} for w in edits]},
+            "renames": {"totalCount": len(renames) if rename_total is None else rename_total,
+                        "nodes": [{"actor": {"login": w} if w else None} for w in renames]},
             "assignees": {"nodes": [{"login": a} for a in assignees]},
             "timelineItems": {"nodes": [{"label": {"name": lab}, "actor": {"login": who}} for who, lab in events]}}
 
@@ -30,6 +34,7 @@ class FakeGh:
 
     def __init__(self):
         self.calls: list[list[str]] = []
+        self.notified: list[tuple] = []
         self.issues: dict[tuple[str, int], dict] = {}  # (owner/repo lower, number) -> graphql issue
         self.created: dict[tuple[str, int], str] = {}
         self.delete = GhResult(0, "", "")
@@ -84,7 +89,8 @@ class FakeGh:
 def fake(monkeypatch):
     f = FakeGh()
     monkeypatch.setattr(inbox_github, "gh", f)
-    monkeypatch.setattr(inbox_github.notify, "notify", lambda *a: None)
+    f.notified = []
+    monkeypatch.setattr(inbox_github.notify, "notify", lambda *a: f.notified.append(a))
     return f
 
 
@@ -152,6 +158,30 @@ def test_vet_own_editor_is_fine(fake):
     assert _vet(fake, _issue(editor=LOGIN))[1] is None
 
 
+def test_vet_rename_by_other(fake):
+    issue, reason = _vet(fake, _issue(renames=(LOGIN, "mallory")))
+    assert issue is None and "title" in reason and "mallory" in reason
+
+
+def test_vet_earlier_edit_by_other(fake):
+    issue, reason = _vet(fake, _issue(edits=("mallory", LOGIN)))
+    assert issue is None and "mallory" in reason
+
+
+def test_vet_deleted_user_edit_or_rename(fake):
+    assert _vet(fake, _issue(edits=(LOGIN, None)))[0] is None
+    assert _vet(fake, _issue(renames=(None,)))[0] is None
+
+
+def test_vet_truncated_histories(fake):
+    assert _vet(fake, _issue(edit_total=101))[0] is None
+    assert _vet(fake, _issue(renames=(LOGIN,), rename_total=25))[0] is None
+
+
+def test_vet_own_edits_and_renames_pass(fake):
+    assert _vet(fake, _issue(edits=(LOGIN, LOGIN), renames=(LOGIN, LOGIN)))[1] is None
+
+
 def test_vet_gh_failure_is_a_reason(monkeypatch):
     monkeypatch.setattr(inbox_github, "gh", lambda a: GhResult(1, "", "boom"))
     assert inbox_github.vet("acme", "web", 1, "ws-alice", LOGIN)[0] is None
@@ -173,6 +203,12 @@ def test_check_creates_and_comments(fake, web):
     [out] = inbox_github.check(_settings(), launch=False)
     assert out.kind == "created"
     assert fake.kinds() == ["api user", "search", "graphql", "delete", "comment"]
+    search_call = fake.calls[1]
+    assert search_call[:2] == ["search", "issues"]
+    for flags in (["--author", "@me"], ["--assignee", "@me"], ["--label", "ws-alice"], ["--state", "open"],
+                  ["--sort", "created"], ["--order", "asc"]):
+        assert any(search_call[i:i + 2] == flags for i in range(len(search_call))), flags
+    assert len(fake.notified) == 1
     host = inbox_github.hostname()
     assert fake.comments() == [f"Started {out.key} ({out.name}) on {host}."]
     assert db.find_by_external_id(db.connect(), "github:acme/web#3").key == out.key
@@ -184,6 +220,7 @@ def test_claim_404_backs_off(fake, web):
     [out] = inbox_github.check(_settings(), launch=False)
     assert out.kind == "taken"
     assert db.list_workstreams(db.connect()) == [] and fake.comments() == []
+    assert fake.notified == []
 
 
 def test_claim_error_creates_nothing(fake, web):
@@ -191,6 +228,7 @@ def test_claim_error_creates_nothing(fake, web):
     fake.delete = GhResult(1, "", "network down")
     [out] = inbox_github.check(_settings(), launch=False)
     assert out.kind == "failed" and db.list_workstreams(db.connect()) == [] and fake.comments() == []
+    assert "may already be gone" in out.detail and fake.notified == []
 
 
 def test_failed_new_puts_label_back(fake, web, monkeypatch):
@@ -200,7 +238,7 @@ def test_failed_new_puts_label_back(fake, web, monkeypatch):
         raise workstream.WorkstreamError("checkout broken")
     monkeypatch.setattr(workstream, "new", boom)
     [out] = inbox_github.check(_settings(), launch=False)
-    assert out.kind == "failed" and "checkout broken" in out.detail
+    assert out.kind == "failed" and "checkout broken" in out.detail and fake.notified == []
     assert fake.kinds() == ["api user", "search", "graphql", "delete", "post"]
     assert fake.calls[-1] == ["api", "-X", "POST", "repos/acme/web/issues/3/labels", "-f", "labels[]=ws-alice"]
 
@@ -222,6 +260,7 @@ def test_unknown_repo_is_skipped_with_comment(fake, web):
     assert fake.kinds()[-2:] == ["delete", "comment"]
     assert fake.comments()[0].startswith("Skipped: other/thing is not one of the repos wm knows on ")
     assert db.list_workstreams(db.connect()) == []
+    assert len(fake.notified) == 1
 
 
 def test_already_held(fake, web):
@@ -230,6 +269,7 @@ def test_already_held(fake, web):
     [out] = inbox_github.check(_settings(), launch=False)
     assert out.kind == "existing"
     assert fake.comments() == [f"Already in {first.key} ({first.name})."]
+    assert len(fake.notified) == 1
 
 
 def test_cap_and_order(fake, web):
@@ -259,6 +299,15 @@ def test_ignored_issue_is_left_alone(fake, web):
     [out] = inbox_github.check(_settings(), launch=False)
     assert out.kind == "ignored" and "mallory" in out.detail
     assert fake.kinds() == ["api user", "search", "graphql"]
+    assert fake.notified == []
+
+
+def test_repo_map_only_built_when_something_vetted(fake, web, monkeypatch):
+    def boom():
+        raise AssertionError("repo_map called")
+    monkeypatch.setattr(inbox_github, "repo_map", boom)
+    fake.add("acme/web", 3, _issue(author="mallory"))
+    assert inbox_github.check(_settings(), launch=False)[0].kind == "ignored"
 
 
 def test_search_failure_raises(monkeypatch, web):
