@@ -477,9 +477,12 @@ def doctor() -> None:
     inbox_settings, inbox_problems = load_github_inbox()
     for problem in inbox_problems:  # an enabled inbox with a bad value is switched off, so these show regardless
         typer.secho(f"! github_inbox: {problem}", fg="yellow")
-    if inbox_settings.enabled and shutil.which("gh") and subprocess.run(
-            ["gh", "auth", "status", "--hostname", "github.com"], capture_output=True).returncode != 0:
-        typer.secho("! gh is not logged in to github.com", fg="yellow")
+    if inbox_settings.enabled:
+        if not shutil.which("gh"):
+            typer.secho("! gh is not installed; the GitHub inbox needs it", fg="yellow")
+        elif subprocess.run(["gh", "auth", "status", "--hostname", "github.com"],
+                            capture_output=True).returncode != 0:
+            typer.secho("! gh is not logged in to github.com", fg="yellow")
     if not ok:
         raise typer.Exit(1)
 
@@ -586,7 +589,8 @@ def inbox_check(
         raise typer.Exit(1) from None
     if as_json:
         typer.echo(json.dumps([dataclasses.asdict(o) for o in outcomes], indent=2))
-    for o in outcomes if not as_json else []:
+        return
+    for o in outcomes:
         typer.echo(f"{o.kind} {o.url} {o.key or '-'} {o.detail}")
 
 
