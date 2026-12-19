@@ -129,8 +129,8 @@ flags between `issue` and `comment`, `bash -c`), so a session could comment on a
 `gh issue comment` and posting through `wm` removes that surface.)*
 
 **Closing the ways around the hold.** Ask rules match command text, so wm's `PreToolUse` guard also refuses,
-while the session is unattended: `wm hook` from any session (it would let a session fake the user's first
-prompt); every `tmux` command except reads (`list-*`, `display-message`, `show-*`, `has-session`,
+while the session is unattended (`wm hook` in attended sessions too: it would let a session fake the user's first
+prompt): every `tmux` command except reads (`list-*`, `display-message`, `show-*`, `has-session`,
 `capture-pane`, their aliases and short forms): typing into its own pane is a takeover, and a new window, popup or
 shell command would run outside the guard;
 `wm new`, `resume`, `open` and `unarchive` (a fresh session would have no holds); `claude` by any path (a nested
@@ -138,8 +138,15 @@ session); any command naming the workstream's `.claude/settings` files; `gh` or 
 than by name (the rules match the name); and any `git push` other than to the workstream's own branch. A push
 must name it: the branch, `HEAD`, `HEAD:<branch>` or `<branch>:<branch>`, never a bare `git push` or
 `git push origin`, which go wherever git config says; never `--tags`, `--delete`, `--all`, `--mirror` or a `:ref`
-deletion. `git -c`, `git config` changes and `git symbolic-ref` moving `HEAD` are refused too, since they change
-where a push goes. `permission_mode = "bypassPermissions"` is refused for the inbox, because it
+deletion. `git -c`, `git config` changes, `git symbolic-ref` moving `HEAD`, and setting `GIT_DIR`,
+`GIT_WORK_TREE`, `GIT_COMMON_DIR` or `GIT_CONFIG*` are refused too, since they change where a push goes, as is a
+program named by an expansion. The guard reads commands behind `{ }`, `if`, `while` and `!` and inside `$(...)` and
+backticks, but it is no shell parser.
+
+The guard and the held rules are best-effort, because both read command text. They stop mistakes, and
+instructions injected through what the session reads, from reaching outside; they don't stop a determined evasion.
+Prefix commands (`env`, `nice`, `timeout`, `xargs`), `bash -c` and `eval`, and shell writes to git's own files fall
+to the permission mode (in auto mode, its own checks). `permission_mode = "bypassPermissions"` is refused for the inbox, because it
 also skips Claude Code's own protection of `.claude/`. *(Added after the final review: a session could lift
 its own holds through `wm hook` or `tmux send-keys`, or sidestep them with a nested session.)*
 
