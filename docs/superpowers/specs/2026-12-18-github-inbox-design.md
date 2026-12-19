@@ -119,7 +119,7 @@ them in the GitHub app. It does so through `wm comment KEY --body TEXT` (or `--b
 the first `github:<owner>/<repo>#<n>` id the workstream holds, the one that started it. wm takes the target
 from its own database, never from the command line, so the session cannot point it anywhere else. Every other
 way to comment (`gh issue comment`, `gh api`) is held like any other GitHub write. `Bash(wm comment KEY *)` joins
-the workstream's pre-approved tools next to `wm set KEY *`, and wm's guard refuses `wm comment` naming another
+the pre-approved tools of workstreams started unattended (whose launch settings hold rules until takeover), next to `wm set KEY *`; elsewhere it prompts like any message sent in the user's name, and wm's guard refuses `wm comment` naming another
 workstream's key. A workstream with no `github:` id gets an error from `wm comment`. The command is not specific
 to the inbox: any workstream holding a GitHub issue id can use it.
 
@@ -127,6 +127,17 @@ to the inbox: any workstream holding a GitHub issue id can use it.
 Review showed that parsing can't match how `gh` picks a repo (`gh repo set-default`, an `upstream` remote,
 flags between `issue` and `comment`, `bash -c`), so a session could comment on another repo's issue. Holding
 `gh issue comment` and posting through `wm` removes that surface.)*
+
+**Closing the ways around the hold.** Ask rules match command text, so wm's `PreToolUse` guard also refuses,
+while the session is unattended: `wm hook` from any session (it would let a session fake the user's first
+prompt); `tmux send-keys`, `paste-buffer` and `load-buffer` (typing into its own pane is a takeover);
+`wm new`, `resume`, `open` and `unarchive` (a fresh session would have no holds); `claude` by any path (a nested
+session); any command naming the workstream's `.claude/settings` files; `gh` or `git` run by a path rather
+than by name (the rules match the name); and any `git push` other than to the workstream's own branch (no
+refspec, `HEAD`, or the branch name, optionally `HEAD:<branch>`; never `--tags`, `--delete`, `--all`,
+`--mirror` or a `:ref` deletion). `permission_mode = "bypassPermissions"` is refused for the inbox, because it
+also skips Claude Code's own protection of `.claude/`. *(Added after the final review: a session could lift
+its own holds through `wm hook` or `tmux send-keys`, or sidestep them with a nested session.)*
 
 The built-in list lives in one place in wm's code, with tests that each rule matches the commands it is meant
 to hold, and is documented in `docs/cli.md` so a user can see what is held. A user can add rules but not remove
@@ -207,11 +218,11 @@ there is never a second comment.
 
 | Outcome | Comment |
 |---|---|
-| Created | `Started WS-146 (<name>) on <hostname>.` |
+| Created | `Started WS-146 (<name>).` |
 | Already held by a workstream | `Already in WS-88 (<name>).` |
-| Repo not known to wm | `Skipped: <owner>/<repo> is not one of the repos wm knows on <hostname>. Add it under a code root and put the label back.` |
+| Repo not known to wm | `Skipped: <owner>/<repo> is not one of the repos wm knows on this machine. Add it under a code root and put the label back.` |
 
-The hostname tells a user with two Macs which one took it. If the comment fails, it is lost and the
+Comments carry no hostname: on a public repo it would publish the machine's name, which often includes its owner's. The local notification says which Mac took it. If the comment fails, it is lost and the
 workstream still exists; that is logged and not retried.
 
 A local macOS notification also says what happened, through the existing `notify`.
