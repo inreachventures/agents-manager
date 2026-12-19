@@ -194,8 +194,8 @@ def repo_instruction_imports(repos: list[RepoLink]) -> list[str]:
 def allowed_tools(ws: Workstream, memory_dir: Path, extra: list[str]) -> list[str]:
     """Pre-approved tools, passed with --allowedTools rather than written to settings.json: project-level
     allow rules make Claude Code re-ask for folder trust on every new workstream folder."""
-    return [f"Bash(wm set {ws.key} *)", f"Bash(wm add-repo {ws.key} *)", f"Edit(./{TASK_FILE})",
-            f"Edit(//{str(memory_dir).strip('/')}/**)", *extra]
+    return [f"Bash(wm set {ws.key} *)", f"Bash(wm comment {ws.key} *)", f"Bash(wm add-repo {ws.key} *)",
+            f"Edit(./{TASK_FILE})", f"Edit(//{str(memory_dir).strip('/')}/**)", *extra]
 
 
 def settings_json(ws: Workstream, wm: str, checkouts: list[str], deny_tools: list[str], ask_tools: list[str]) -> str:

@@ -57,6 +57,7 @@ The dashboard and Claude both use these; `wm <command> --help` explains each.
 |---|---|
 | `wm new` | Create a workstream. With no arguments you land in Claude and describe the task |
 | `wm set` | Set a workstream's 3-word name and ticket id, add or remove external ids, clear launch settings |
+| `wm comment` | Comment on the GitHub issue that started a workstream (its first `github:` external id): `--body TEXT` or `--body-file PATH` (`-` for stdin) |
 | `wm find` | Print the workstream holding an external id, or working on a repo's branch |
 | `wm add-repo` | Attach a repo: creates the worktree and branch inside the workstream folder |
 | `wm remove-repo` | Detach a repo, only if it has no uncommitted changes or commits of its own (unless `--force`) |

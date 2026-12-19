@@ -1,5 +1,6 @@
 import io
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -244,104 +245,92 @@ def test_a_turn_that_ends_while_you_look_is_seen_and_not_notified(env, monkeypat
     assert db.seen_times(conn)[ws.key] < db.get_workstream(conn, ws.key).status_at
 
 
-@pytest.fixture
-def unattended(ctx, monkeypatch):
-    monkeypatch.delenv("GH_REPO", raising=False)
-    ctx.own_issues = ["github:acme/web#3"]
-    ctx.unattended = True
-    return ctx
+@pytest.mark.parametrize("cmd", [
+    "wm comment WS-1 --body x",
+    "wm comment ws-1 --body-file note.md",
+    "cd x && wm comment WS-1 -b 'progress'",
+])
+def test_wm_comment_allowed_for_own_key(ctx, cmd):
+    assert guard.check_bash(cmd, ctx) is None
 
 
 @pytest.mark.parametrize("cmd", [
-    "gh issue comment 3 -R acme/web --body x",
-    "gh issue comment 3 --repo acme/web --body x",
-    "gh issue comment 3 --repo=acme/web -b x",
-    "gh issue comment -R acme/web 3 -F body.md",
-    "gh issue comment #3 -R Acme/Web -b x",
-    "gh issue comment https://github.com/Acme/Web/issues/3 -b x",
-    "GH_REPO=acme/web gh issue comment 3 -b x",
-    "gh issue view 4 && gh issue comment 3 -R acme/web -b 'uses `code` and $5'",
-    'gh issue comment 3 -R acme/web -b "$(cat <<\'EOF\'\nhello\nEOF\n)"',
+    "wm comment WS-2 --body x",
+    "wm comment --body WS-1 WS-2",
+    "wm comment",
+    "echo hi | wm comment WS-22 --body-file -",
+    "FOO=1 wm comment WS-2 --body x",
 ])
-def test_comment_guard_allows_own_issue(unattended, cmd):
-    assert guard.check_bash(cmd, unattended) is None
+def test_wm_comment_refused_for_other_keys(ctx, cmd):
+    assert "wm comment WS-1" in guard.check_bash(cmd, ctx)
 
 
-@pytest.mark.parametrize("cmd", [
-    "gh issue comment 4 -R acme/web -b x",
-    "gh issue comment 3 -R other/web -b x",
-    'gh issue comment "$N" -R acme/web -b x',
-    "gh issue comment 3 -R $REPO -b x",
-    "gh issue comment 3 -R `echo acme/web` -b x",
-    "GH_REPO=other/web gh issue comment 3 -b x",
-    "GH_REPO=$X gh issue comment 3 -b x",
-    "gh issue comment https://github.com/acme/web/issues/4 -b x",
-    "gh issue comment https://github.com/other/web/issues/3 -R acme/web -b x",
-    "gh issue comment https://github.com/other/web/issues/3 -b x",
-    "gh issue comment 3 4 -R acme/web -b x",
-    "gh issue comment -R acme/web -b x",
-    "gh issue comment -R",
-    "gh issue comment 3 -R acme/web -b x && gh issue comment 4 -R acme/web -b y",
-    "echo hi | gh issue comment 5 -R acme/web -F -",
-    "bash -c 'gh issue comment 4 -R acme/web -b x'",
-    'gh issue comment 3 -R acme/web -b "$(gh issue comment 4 -R acme/web -b x)"',
-    "gh issue comment 3 -R acme/web -b \"`gh issue comment 4 -R acme/web -b x`\"",
-])
-def test_comment_guard_refuses_others(unattended, cmd):
-    reason = guard.check_bash(cmd, unattended)
-    assert reason and "github:acme/web#3" in reason
+def test_wm_other_commands_are_not_affected(ctx):
+    assert guard.check_bash("wm set WS-2 --name x", ctx) is None
+    assert guard.check_bash("wm ls", ctx) is None
 
 
-def test_comment_guard_steps_aside_after_takeover(unattended):
-    unattended.unattended = False
-    assert guard.check_bash("gh issue comment 4 -R other/web -b x", unattended) is None
+def _fake_gh(monkeypatch, returncode=0):
+    calls = []
+
+    def run(args, stdin=None):
+        calls.append((args, stdin))
+        return subprocess.CompletedProcess(args, returncode, stdout="https://github.com/acme/web/issues/3#c1\n",
+                                           stderr="boom")
+    monkeypatch.setattr("agentmgr.gh.run", run)
+    return calls
 
 
-def test_comment_guard_ignores_other_commands(unattended):
-    assert guard.check_bash("gh issue view 4 -R other/web", unattended) is None
-    assert guard.check_bash("echo gh issue comment", unattended) is not None  # a hidden mention is not let through
-    assert guard.check_bash("gh pr create --fill", unattended) is None
-
-
-def test_comment_guard_uses_the_origin_of_the_cwd(unattended, tmp_path):
-    repo = tmp_path / "wt"
-    repo.mkdir()
-    sh(repo, "git", "init", "-q")
-    unattended.cwd = repo
-    assert "github:acme/web#3" in guard.check_bash("gh issue comment 3 -b x", unattended)  # no origin
-    sh(repo, "git", "remote", "add", "origin", "git@github.com:Acme/Web.git")
-    assert guard.check_bash("gh issue comment 3 -b x", unattended) is None
-    assert guard.check_bash("gh issue comment 4 -b x", unattended)
-    sh(repo, "git", "remote", "set-url", "origin", "git@gitlab.com:acme/web.git")
-    assert guard.check_bash("gh issue comment 3 -b x", unattended)
-    sh(repo, "git", "remote", "set-url", "origin", "git@github.com:other/web.git")
-    assert guard.check_bash("gh issue comment 3 -b x", unattended)
-
-
-def test_comment_guard_follows_cd(unattended, tmp_path):
-    repo = tmp_path / "wt"
-    repo.mkdir()
-    sh(repo, "git", "init", "-q")
-    sh(repo, "git", "remote", "add", "origin", "https://github.com/acme/web")
-    assert guard.check_bash(f"cd {repo} && gh issue comment 3 -b x", unattended) is None
-
-
-def test_comment_guard_does_not_shell_out_when_repo_is_given(unattended, monkeypatch):
-    def boom(*a, **k):
-        raise AssertionError("shelled out")
-    monkeypatch.setattr("subprocess.run", boom)
-    assert guard.check_bash("gh issue comment 3 -R acme/web -b x", unattended) is None
-    assert guard.check_bash("git status", unattended) is None
-
-
-def test_context_reads_own_issues_and_takeover(env):
+def test_comment_posts_to_the_first_github_id(env, monkeypatch):
+    calls = _fake_gh(monkeypatch)
     ws = ws_mod.new(launch=False, name="x")
     conn = db.connect()
-    assert hooks._context(conn, ws, {}, []).own_issues == []
-    assert hooks._context(conn, ws, {}, []).unattended is False
-    db.add_external_id(conn, ws.key, "github:acme/web#3")
     db.add_external_id(conn, ws.key, "linear:ENG-4")
-    db.set_launch(conn, ws.key, db.Launch(None, {}, [], ["mcp__*"], True, None))
-    got = hooks._context(conn, ws, {}, [])
-    assert got.own_issues == ["github:acme/web#3"]
-    assert got.unattended is True
+    db.add_external_id(conn, ws.key, "github:acme/web#3")
+    db.add_external_id(conn, ws.key, "github:other/repo#9")
+    assert ws_mod.comment(ws.key, "half done") == "https://github.com/acme/web/issues/3#c1"
+    assert calls == [(["issue", "comment", "3", "--repo", "acme/web", "--body-file", "-"], "half done")]
+
+
+def test_comment_without_a_github_id_fails(env, monkeypatch):
+    calls = _fake_gh(monkeypatch)
+    ws = ws_mod.new(launch=False, name="x")
+    db.add_external_id(db.connect(), ws.key, "linear:ENG-4")
+    with pytest.raises(ws_mod.WorkstreamError, match="holds no GitHub issue id"):
+        ws_mod.comment(ws.key, "hi")
+    assert calls == []
+
+
+def test_comment_reports_a_gh_failure(env, monkeypatch):
+    _fake_gh(monkeypatch, returncode=1)
+    ws = ws_mod.new(launch=False, name="x")
+    db.add_external_id(db.connect(), ws.key, "github:acme/web#3")
+    with pytest.raises(ws_mod.WorkstreamError, match="boom"):
+        ws_mod.comment(ws.key, "hi")
+
+
+def test_comment_command_takes_exactly_one_body(env, monkeypatch, tmp_path):
+    from typer.testing import CliRunner
+
+    from agentmgr import cli
+
+    calls = _fake_gh(monkeypatch)
+    ws = ws_mod.new(launch=False, name="x")
+    db.add_external_id(db.connect(), ws.key, "github:acme/web#3")
+    run = CliRunner().invoke
+    assert run(cli.app, ["comment", ws.key]).exit_code != 0
+    note = tmp_path / "n.md"
+    note.write_text("from file")
+    assert run(cli.app, ["comment", ws.key, "--body", "x", "--body-file", str(note)]).exit_code != 0
+    assert calls == []
+    assert run(cli.app, ["comment", ws.key, "--body", "inline"]).exit_code == 0
+    assert run(cli.app, ["comment", ws.key, "--body-file", str(note)]).exit_code == 0
+    assert [c[1] for c in calls] == ["inline", "from file"]
+
+
+def test_wm_comment_is_pre_approved(env):
+    from agentmgr import templates
+
+    ws = ws_mod.new(launch=False, name="x")
+    assert f"Bash(wm comment {ws.key} *)" in templates.allowed_tools(ws, Path("/m"), [])
+

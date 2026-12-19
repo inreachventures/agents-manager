@@ -7,13 +7,9 @@ Bash analysis is best-effort; the PostToolUse drift check catches what slips thr
 from __future__ import annotations
 
 import os
-import re
 import shlex
-import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
-
-from . import holds
 
 FILE_TOOLS = {"Edit": "file_path", "Write": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path"}
 MANAGER_FILES = ("CLAUDE.md", ".claude/settings.json")
@@ -30,8 +26,6 @@ class Context:
     writable: list[Path] = field(default_factory=list)  # also editable: shared memory, session scratchpad
     repos: list[Path] = field(default_factory=list)  # single repos outside the code roots, read-only like them
     protected: list[tuple[str, Path]] = field(default_factory=list)  # (plugin, `.wm/<plugin>`): its wm commands only
-    own_issues: list[str] = field(default_factory=list)  # the workstream's `github:<owner>/<repo>#<n>` external ids
-    unattended: bool = False  # the ask rules still hold: the user has not taken the session over
 
 
 def _within(path: Path, root: Path) -> bool:
@@ -146,135 +140,24 @@ def _parse_git(args: list[str]) -> tuple[list[str], list[str]]:
     return c_paths, args[i:]
 
 
-def _split_env(seg: list[str]) -> tuple[dict[str, str], list[str]]:
-    """Leading `VAR=value` words (and a `sudo`-like word after them) split from the command that follows."""
+def _strip_env(seg: list[str]) -> list[str]:
     i = 0
-    env: dict[str, str] = {}
     while i < len(seg) and "=" in seg[i] and not seg[i].startswith("-") and seg[i].split("=")[0].isidentifier():
-        name, _, value = seg[i].partition("=")
-        env[name] = value
         i += 1
     if i < len(seg) and seg[i] in ("sudo", "command", "exec", "time", "nohup"):
         i += 1
-    return env, seg[i:]
+    return seg[i:]
 
 
-def _strip_env(seg: list[str]) -> list[str]:
-    return _split_env(seg)[1]
-
-
-COMMENT_VALUE_FLAGS = {"-b", "--body", "-F", "--body-file", "-R", "--repo"}
-ISSUE_URL = re.compile(r"^https://github\.com/([\w.-]+/[\w.-]+)/issues/(\d+)/?$", re.IGNORECASE)
-HIDDEN_COMMENT = re.compile(r"\bgh\s+issue\s+comment\b")
-
-
-def _literal(token: str) -> bool:
-    return "$" not in token and "`" not in token
-
-
-def _is_issue_comment(seg: list[str]) -> bool:
-    if os.path.basename(seg[0]) != "gh":
-        return False
-    return any(a == "issue" and b == "comment" for a, b in zip(seg[1:], seg[2:], strict=False))
-
-
-def _origin_repo(cwd: Path) -> str | None:
-    try:
-        out = subprocess.run(["git", "-C", str(cwd), "remote", "get-url", "origin"], capture_output=True,
-                             text=True, timeout=5, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return holds.parse_github_remote(out.stdout) if out.returncode == 0 else None
-
-
-def _repo_arg(value: str) -> str | None:
-    parts = value.lower().split("/")
-    if not _literal(value) or len(parts) != 2 or not all(parts):
-        return None  # `HOST/OWNER/REPO` and anything computed at run time are not worked out
-    return value.lower()
-
-
-def issue_comment_target(seg: list[str], env: dict[str, str], cwd: Path) -> str | None:
-    """`github:<owner>/<repo>#<n>` (lower-case) that a `gh issue comment` segment posts to, or None when it can't be
-    worked out: a computed or missing part, a second target, a repo that is not on github.com."""
-    args = seg[next(i for i, a in enumerate(seg) if a == "comment") + 1:]
-    positional: list[str] = []
-    repo: str | None = None
-    i = 0
-    while i < len(args):
-        a = args[i]
-        value: str | None = None
-        if a in ("-R", "--repo"):
-            if i + 1 >= len(args):
-                return None
-            value, i = args[i + 1], i + 1
-        elif a.startswith("--repo="):
-            value = a.split("=", 1)[1]
-        elif a.startswith("-R") and not a.startswith("--"):
-            value = a[2:]
-        elif a in COMMENT_VALUE_FLAGS:
-            i += 1  # the body, or the file holding it
-        elif not a.startswith("-"):
-            positional.append(a)
-        if value is not None:
-            repo = _repo_arg(value)
-            if repo is None:
-                return None
-        i += 1
-    if len(positional) != 1 or not _literal(positional[0]):
-        return None
-    arg = positional[0]
-    if m := ISSUE_URL.match(arg):
-        if repo is not None and repo != m[1].lower():
-            return None
-        return f"github:{m[1].lower()}#{int(m[2])}".lower()
-    if not re.fullmatch(r"#?\d+", arg):
-        return None
-    if repo is None and "GH_REPO" in env:
-        repo = _repo_arg(env["GH_REPO"])
-        if repo is None:
-            return None
-    if repo is None:
-        repo = _origin_repo(cwd)
-    return f"github:{repo}#{int(arg.lstrip('#'))}" if repo else None
-
-
-def _comment_refusal(ctx: Context) -> str:
-    own = ", ".join(ctx.own_issues) or "none (this workstream has no GitHub issue)"
-    return (
-        f"Blocked: until the user takes over this session, `gh issue comment` is allowed only on the issue that "
-        f"started it ({own}). Give the issue as a number with `-R owner/repo`, or as its URL, in plain text, with "
-        "nothing computed, and run the command by itself. Put the comment text in a file and pass --body-file."
-    )
-
-
-def _check_issue_comments(command: str, ctx: Context) -> str | None:
-    """While the session is unattended, `gh issue comment` may target only the workstream's own issues. The
-    ask rules can't hold it for every issue but one, so it is held here. Best-effort, like the rest of this module:
-    a mention of the command anywhere else in the line (a quoted string, a substitution, `bash -c`) is refused."""
-    own = {i.lower() for i in ctx.own_issues}
-    cwd = ctx.cwd
-    seen = 0
-    for raw in _segments(command):
-        env, seg = _split_env(raw)
-        if not seg:
-            continue
-        if os.path.basename(seg[0]) in ("cd", "pushd") and len(seg) > 1:
-            cwd = _abs(seg[1], cwd)
-        elif _is_issue_comment(seg):
-            seen += 1
-            gh_repo = os.environ.get("GH_REPO")
-            target = issue_comment_target(seg, {**({"GH_REPO": gh_repo} if gh_repo else {}), **env}, cwd)
-            if target is None or target not in own:
-                return _comment_refusal(ctx)
-    if len(HIDDEN_COMMENT.findall(command)) > seen:
-        return _comment_refusal(ctx)
+def _check_wm_comment(seg: list[str], ctx: Context) -> str | None:
+    """`wm comment` posts to the issue of the workstream it names; a session may name only its own, and the key must
+    come first so no option value can stand in for it."""
+    if seg[1:2] == ["comment"] and (len(seg) < 3 or seg[2].upper() != ctx.ws_key.upper()):
+        return f"Blocked: this session may comment only on its own issue: `wm comment {ctx.ws_key} --body-file <path>`."
     return None
 
 
 def check_bash(command: str, ctx: Context) -> str | None:
-    if ctx.unattended and (refusal := _check_issue_comments(command, ctx)):
-        return refusal
     cwd = ctx.cwd
     for seg in _segments(command):
         seg = _strip_env(seg)
@@ -282,6 +165,8 @@ def check_bash(command: str, ctx: Context) -> str | None:
             continue
         prog = os.path.basename(seg[0])
 
+        if prog == "wm" and (refusal := _check_wm_comment(seg, ctx)):
+            return refusal
         if prog in ("cd", "pushd") and len(seg) > 1:
             target = _abs(seg[1], cwd)
             if _in_code_roots(target, ctx):
