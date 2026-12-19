@@ -25,7 +25,8 @@ other people will want to change.
   a couple of minutes at most.
 - The issue tells you what happened, in a comment: which workstream started, or why it was skipped.
 - The session starts on the work without waiting for you, but **touches nothing outside its own workstream
-  until you arrive**: it can read, edit, test, commit, push its own branch and open a PR; anything that reaches
+  until you arrive**: it can read, edit, test, commit, push its own branch, open a PR and comment on the issue
+  that started it; anything else that reaches
   other people or shared systems (messages, comments, merges, releases, pushes to the default branch, every
   MCP tool) waits for you. Once you type into the session, that hold lifts. A user who prefers it can have the
   session plan and wait instead.
@@ -69,7 +70,7 @@ other people will want to change.
 
 Where to leave the request was also weighed: Slack (needs its own app and token, the repo must be guessed from
 free text, no built-in dedup), Apple Reminders (good for voice, but no reply channel, no repo, and macOS
-privacy prompts from a background process) and Linear (being dropped by the user who asked). GitHub issues
+privacy prompts from a background process) and Linear (a paid tracker many users don't have). GitHub issues
 carry the repo, have a stable id that `wm` already uses, and give a reply channel and PR links for free.
 
 ## Design
@@ -101,17 +102,25 @@ interval_seconds = 120
 
 Every inbox session gets wm's built-in ask rules plus the user's `ask_tools`, always with
 `--asks-until-takeover`. The unattended session cannot run a matching call; the first prompt the user types
-lifts them, and they don't come back on `resume`. This is the same pattern a scheduled agent already uses with
-`wm new` today (WS-78, WS-105, WS-115), turned into a default that suits anyone:
+lifts them, and they don't come back on `resume`. This is what `wm new --ask-tool --asks-until-takeover`
+already supports (WS-78, WS-105, WS-115), turned into a default that suits anyone:
 
 | Held | Rules |
 |---|---|
 | Every MCP tool, every server | `mcp__*`. wm cannot know which tools of someone's connectors write, so it holds them all, reads included: an ask rule beats a more specific allow rule, so reads can't be let through one by one. |
-| GitHub writes other than opening a PR | `gh` issue, PR (except `pr create`), release, workflow, run, repo, secret, variable, label, cache and gist write subcommands, and all of `gh api` |
+| GitHub writes other than opening a PR and commenting on its own issue | `gh` issue (except `issue comment`, below), PR (except `pr create`), release, workflow, run, repo, secret, variable, label, cache and gist write subcommands, and all of `gh api` |
 | Pushes that aren't the workstream's own branch | `git push` to `main` or `master` (both `git` and `git -C …` forms), `--all`, `--mirror` |
 
 What the session may do unattended: read anything on disk, edit, run tests, commit, push its own branch, open
-a PR, and use `wm` on its own workstream. The GitHub inbox's own label removal and comment are made by `wm`, not
+a PR, comment on the issue that started it, and use `wm` on its own workstream.
+
+**Commenting on its own issue.** The session may post progress and questions on its issue, so the user sees
+them in the GitHub app. An ask rule can't hold `gh issue comment` for every issue but one (ask rules beat
+allow rules), so `gh issue comment` is left off the held list and wm's own `PreToolUse` guard holds it
+instead: until the user takes over, it refuses `gh issue comment` unless the target is an issue whose
+`github:<owner>/<repo>#<n>` id the workstream holds. The target is read from the issue number or URL and
+`--repo`/`-R`, or from the repo the command runs in; a command whose target can't be worked out is refused.
+After takeover the guard steps aside and Claude Code's normal permissions apply. The GitHub inbox's own label removal and comment are made by `wm`, not
 by the session.
 
 The built-in list lives in one place in wm's code, with tests that each rule matches the commands it is meant
@@ -251,10 +260,12 @@ independent of the inbox: it is useful on its own, and the inbox caption in Sett
   TASK.md text, and a way to report the outcome back) and a GitHub module that produces items and posts
   outcomes, so a second source later only adds a module.
 - The exact spelling of the built-in rules, checked against Claude Code's rule syntax so each holds the
-  commands named above and none holds a push of the workstream branch or `gh pr create`.
+  commands named above and none holds a push of the workstream branch, `gh pr create`, or `gh issue comment`
+  on the workstream's own issue.
 - How to extend `_save_keys` or add a table saver.
 - RPC names, Settings captions and comment wording beyond the meaning given here.
-- Tests: the author, assignee, labeller and editor checks each rejecting another user; an enabled config
+- Tests: the comment guard allowing the workstream's own issue (number, URL, `-R`) and refusing any other or an
+  unparseable target, and stepping aside after takeover; the author, assignee, labeller and editor checks each rejecting another user; an enabled config
   with no label doing nothing; the claim backing off on a 404
   and putting the label back after a failed `new`; repo matching over SSH and HTTPS remotes and a
   non-GitHub remote; an issue already held (active, archived, by hand); no second comment on the next pass; the lock refusing a second pass; the
