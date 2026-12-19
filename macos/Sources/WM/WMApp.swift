@@ -144,6 +144,8 @@ struct SettingsView: View {
     @State private var savingRemoteControl = false
     @State private var inboxEnabled = false
     @State private var inboxLabel = ""
+    @State private var savedInboxLabel = ""
+    @FocusState private var labelFocused: Bool
     @State private var inboxProblems: [String] = []
     @State private var inboxError: String?
     @State private var savingInbox = false
@@ -198,9 +200,13 @@ struct SettingsView: View {
                 Toggle("Start workstreams from GitHub issues", isOn: Binding(
                     get: { inboxEnabled },
                     set: { saveInbox(enabled: $0) }))
-                    .disabled(savingInbox || inboxLabel.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(savingInbox || (!inboxEnabled && inboxLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                 TextField("Label", text: $inboxLabel)
+                    .focused($labelFocused)
                     .onSubmit { saveInbox(enabled: inboxEnabled) }
+                    .onChange(of: labelFocused) { _, focused in
+                        if !focused { saveInbox(enabled: inboxEnabled) }
+                    }
                     .disabled(savingInbox)
                 Text("Only issues you wrote, assigned to you and labelled by you, in repos wm knows. Create the "
                      + "label in each repo you use it in. Other options are in config.toml.")
@@ -251,24 +257,26 @@ struct SettingsView: View {
     private func applyInbox(_ info: GitHubInboxInfo?) {
         inboxEnabled = info?.enabled ?? false
         inboxLabel = info?.label ?? ""
+        savedInboxLabel = inboxLabel
         inboxProblems = info?.problems ?? []
     }
 
-    /// Show the flip at once, save it, and put the switch and label back if the save fails.
+    /// Show the flip at once, save it, and put the switch back if the save fails (the typed label stays).
     private func saveInbox(enabled: Bool) {
-        let before = (inboxEnabled, inboxLabel)
-        let label = inboxLabel.trimmingCharacters(in: .whitespaces)
+        let before = inboxEnabled
+        let label = inboxLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard enabled != before || label != savedInboxLabel else { return }
         inboxEnabled = enabled
         inboxError = nil
         savingInbox = true
         Task {
             defer { savingInbox = false }
             do {
-                let saved: GitHubInboxInfo = try await model.backend.call(
+                let saved: SetupInfo = try await model.backend.call(
                     "save_github_inbox", ["enabled": enabled, "label": label])
-                applyInbox(saved)
+                applyInbox(saved.githubInbox)
             } catch {
-                (inboxEnabled, inboxLabel) = before
+                inboxEnabled = before
                 inboxError = error.localizedDescription
             }
         }
