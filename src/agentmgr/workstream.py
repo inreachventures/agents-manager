@@ -14,7 +14,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import claudetrust, db, gitops, naming, plugins, repos, templates, tmux
-from .config import Config, get_config
+from .config import PERMISSION_MODES, Config, get_config
 
 
 class WorkstreamError(RuntimeError):
@@ -156,9 +156,7 @@ def split_repo_query(query: str) -> tuple[str, str | None]:
 
 TASK_FILE_PROMPT = f"{templates.TASK_FILE} is written. Start on it now."
 
-# The choices `claude --help` lists for --permission-mode (checked against Claude Code 2.1). Checked here so a typo
-# fails before a workstream is made instead of killing its session; update this when claude adds or drops a mode.
-PERMISSION_MODES = ("acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan")
+# PERMISSION_MODES lives in config (the inbox settings validate against it too) and is re-exported here.
 
 
 def check_permission_mode(mode: str) -> None:
