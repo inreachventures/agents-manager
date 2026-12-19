@@ -149,8 +149,11 @@ the fields needed below (repository, number, title, body, URL, author). Then, fo
 2. The label must have been added by the `gh` user: the most recent `LABELED_EVENT` for that label in the issue's
    timeline has the `gh` user as its actor. A common name like `wm` may mean something else in someone
    else's repo, and on a shared repo a collaborator can label your issue.
-3. The body must not have been edited by anyone else: the issue's `editor` (the last person to edit the body)
-   is empty or the `gh` user.
+3. Neither the title nor the body may have been edited by anyone else, ever: every body edit in the issue's
+   `userContentEdits` and every `RENAMED_TITLE_EVENT` in its timeline is by the `gh` user. If GitHub returns more
+   of either than one query fetches, the issue is rejected rather than guessed about. *(Changed during the build:
+   the first version checked only the last body editor, which missed retitles and an earlier edit by someone
+   else.)*
 4. The repository is matched against the repos `wm` knows (`repos.discover`) by the GitHub `owner/name` of each
    repo's `origin` remote, compared lower-case. Remote URLs in SSH and HTTPS form both count. A repo whose
    `origin` is not on github.com is never matched.
@@ -158,7 +161,7 @@ the fields needed below (repository, number, title, body, URL, author). Then, fo
    why (once per issue per app-server run). No match on 4: the issue is skipped with a comment (below).
 
 Checks 1 to 3 need fields the search does not return; one GraphQL query per candidate issue (author,
-assignees, editor, the last few labeled events) gets them all. *(Builder check: settled by the designer, not asked of the user.)*
+assignees, body edits, title renames, the last few labeled events) gets them all. *(Builder check: settled by the designer, not asked of the user.)*
 
 ### Turning an issue into a workstream
 
