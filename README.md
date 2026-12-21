@@ -180,8 +180,9 @@ remote_control = false                 # start sessions with Remote Control (Set
 
 ## Starting workstreams from your phone
 
-Open a GitHub issue from the GitHub app, assign it to yourself and give it your own label. The next time `wm` is
-running (or when the Mac wakes), it starts a workstream for it in the issue's repo and a Claude session begins work.
+Open a GitHub issue from the GitHub app, assign it to yourself and give it your own label. `wm` checks every two
+minutes while the app (or the terminal dashboard) is running, and at launch and on wake; it then starts a workstream
+for the issue in its repo and a Claude session begins work.
 The session reads the code, plans, edits files in its repo folders and comments on its issue (through `wm comment`);
 everything else (tests, commits, pushes, PRs, connectors) is listed as waiting, for you to approve when you arrive.
 
@@ -227,6 +228,9 @@ by `wm doctor` and in the app, while everything else carries on. The
 - **macOS and Claude Code only.** Notifications use `osascript`; status and guardrails are built on Claude Code hooks.
 - **The shell-command check is best-effort.** A command written to get around it can slip past; drift detection
   catches the result, not the attempt. There's no OS-level sandbox yet.
+- **Sessions started from an issue rest on Claude Code's manual mode.** Until you arrive, anything not pre-approved
+  is declined, but the session can read any file and post on its own issue without asking: instructions planted in
+  something it reads could have it copy a file into a comment. See [the GitHub inbox](docs/cli.md#github-inbox).
 - **Repo-level Claude settings don't apply.** Each repo's `CLAUDE.md` is loaded, but its `.claude/settings.json` and
   `.mcp.json` are not, because Claude Code only reads those from the working directory.
 - **The diff view is read-only and app-only.** Review and comment on the PR. PR and CI state needs `gh` and GitHub.
