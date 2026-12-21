@@ -81,6 +81,7 @@ def _context(conn, ws: db.Workstream, payload: dict, protected: list[tuple[str, 
         writable=[cfg.memory_dir, scratch_dir(ws)],
         protected=protected,
         unattended=db.get_launch(conn, ws.key).asks_until_takeover,
+        wm_home=cfg.home,
     )
 
 

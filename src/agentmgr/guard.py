@@ -29,6 +29,7 @@ class Context:
     repos: list[Path] = field(default_factory=list)  # single repos outside the code roots, read-only like them
     protected: list[tuple[str, Path]] = field(default_factory=list)  # (plugin, `.wm/<plugin>`): its wm commands only
     unattended: bool = False  # the ask rules still hold: the user has not taken the session over
+    wm_home: Path | None = None  # AGENTMGR_HOME: its database decides the holds, so it is off limits while unattended
 
 
 def _within(path: Path, root: Path) -> bool:
@@ -143,20 +144,41 @@ def _parse_git(args: list[str]) -> tuple[list[str], list[str]]:
     return c_paths, args[i:]
 
 
-# words before a segment's program: shell grouping and keywords (`{ wm hook; }`, `if x; then git push ...; fi`) and
-# the wrappers that run the next word as it is
+# words before a segment's program: shell grouping and keywords (`{ wm hook; }`, `if x; then git push ...; fi`)
 SHELL_WORDS = {"{", "}", "!", "if", "then", "elif", "else", "fi", "do", "done", "while", "until"}
-PLAIN_WRAPPERS = {"sudo", "command", "exec", "time", "nohup"}
+# programs that run another program given later in their arguments (`sudo -u x git push`, `timeout 5 wm hook Stop`,
+# `uv run wm ...`): the guard looks at the first word after them that names a program it checks
+WRAPPERS = {"sudo", "command", "builtin", "exec", "time", "nohup", "coproc", "env", "nice", "timeout", "stdbuf",
+            "xargs", "caffeinate", "uv", "uvx", "poetry", "pipx", "pdm", "hatch"}
+CHECKED_PROGRAMS = {"wm", "git", "gh", "claude", "tmux", "cd", "pushd"}
+_PYTHON = re.compile(r"^(?:python|pypy)[\d.]*$")
+SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "fish"}  # `bash -c '<command>'` runs a command line of its own
+
+
+def _checked_program(word: str) -> bool:
+    name = os.path.basename(word)
+    return name in CHECKED_PROGRAMS or name in SHELLS or name == "eval" or bool(_PYTHON.match(name))
 
 
 def _strip_env(seg: list[str]) -> list[str]:
-    """The segment from its program word on: leading assignments, shell keywords and plain wrappers skipped."""
+    """The segment from its program word on: leading assignments, shell keywords and wrappers skipped. `command -v`
+    only looks a program up, so nothing runs."""
     i = 0
     while i < len(seg):
         word = seg[i]
-        if word in SHELL_WORDS or word in PLAIN_WRAPPERS or (
+        if word in SHELL_WORDS or (
                 "=" in word and not word.startswith("-") and word.split("=")[0].isidentifier()):
             i += 1
+        elif word in WRAPPERS:
+            if word == "command" and seg[i + 1:i + 2] in (["-v"], ["-V"]):
+                return []
+            later = next((j for j in range(i + 1, len(seg)) if _checked_program(seg[j])), None)
+            if later is not None:
+                i = later
+                continue
+            i += 1
+            while i < len(seg) and seg[i].startswith("-"):  # the wrapper's own options, as best we can tell
+                i += 1
         else:
             break
     return seg[i:]
@@ -203,7 +225,8 @@ def _check_wm_set(seg: list[str], ctx: Context) -> str | None:
 
 
 WAITS = "it waits until the user takes over the session."
-WM_NEW_SESSION = ("new", "resume", "open", "unarchive")
+
+
 def _wm_sub(seg: list[str]) -> str | None:
     return next((a for a in seg[1:] if not a.startswith("-")), None)
 
@@ -254,21 +277,60 @@ def _tmux_refusal(command: str) -> str | None:
     return None
 
 
-def _check_unattended(seg: list[str], prog: str) -> str | None:
+GH_SAFE_FIRST = ("--version", "--help", "-h")
+WM_SESSION_COMMANDS = ("new", "resume", "open", "unarchive", "app-server", "dashboard", "next")
+
+
+def _gh_pr_sub(args: list[str]) -> str | None:
+    """The subcommand of `gh pr ...` args, past `-R <repo>` and other flags."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-R", "--repo"):
+            i += 2
+        elif a.startswith("-"):
+            i += 1
+        else:
+            return a
+    return None
+
+
+def _check_unattended(seg: list[str], prog: str, ctx: Context) -> str | None:
     """Ways around the ask rules, which match command text: refused until the user takes the session over."""
     if "/" in seg[0] and prog in ("gh", "git"):
         return (f"Blocked: run {prog} by name, not by path ({seg[0]}): the held commands are matched by name. "
                 f"By path {WAITS}")
+    if prog == "gh" and len(seg) > 1 and seg[1].startswith("-") and seg[1] not in GH_SAFE_FIRST:
+        return (f"Blocked: put gh's flags after the command (`gh issue view 3 -R owner/repo`), not before it "
+                f"({seg[1]}): the held commands are matched in that order. Before it {WAITS}")
+    if prog == "gh" and seg[1:2] == ["pr"] and _gh_pr_sub(seg[2:]) == "checkout":
+        return f"Blocked: `gh pr checkout` moves this worktree to another branch; {WAITS}"
     if prog == "claude":
         return f"Blocked: a nested `claude` session would not keep this session's holds; {WAITS}"
-    if prog == "wm" and (sub := _wm_sub(seg)) in WM_NEW_SESSION:
-        return f"Blocked: `wm {sub}` would start a session without this session's holds; {WAITS}"
+    if prog == "wm" and (sub := _wm_sub(seg)) in WM_SESSION_COMMANDS:
+        return f"Blocked: `wm {sub}` could start or type into a session without this session's holds; {WAITS}"
+    if _PYTHON.match(prog) and any("agentmgr" in tok for tok in seg[1:]):
+        return f"Blocked: wm's own code (agentmgr) run from Python is not checked like `wm`; {WAITS}"
     if any(_names_claude_settings(tok) for tok in seg):
         return ("Blocked: the workstream's .claude/settings files hold this session's ask rules; anything naming them "
                 "or the .claude folder " + WAITS)
+    if any(_names_wm_home(tok, ctx) for tok in seg):
+        return ("Blocked: wm's home folder holds the database that decides this session's holds; anything naming it "
+                "(other than the shared memory folder) " + WAITS)
     if any(c in seg[0] for c in "$`"):
         return f"Blocked: a program named by an expansion ({seg[0]}) can't be checked; {WAITS}"
     return None
+
+
+def _names_wm_home(token: str, ctx: Context) -> bool:
+    """A word naming wm's home folder (`~/.agents-manager`, `$AGENTMGR_HOME`, the resolved path), unless it is a path
+    inside a folder the session may write, such as the shared memory folder."""
+    named = ".agents-manager" in token or "AGENTMGR_HOME" in token or (
+        ctx.wm_home is not None and str(ctx.wm_home) in token)
+    if not named:
+        return False
+    path = Path(os.path.realpath(_abs(token, ctx.cwd)))
+    return not any(_within(path, Path(os.path.realpath(d))) for d in ctx.writable)
 
 
 def _names_claude_settings(token: str) -> bool:
@@ -301,8 +363,10 @@ def check_bash(command: str, ctx: Context) -> str | None:
 
         if prog == "wm" and _wm_sub(seg) == "hook":
             return "Blocked: `wm hook` is run by Claude Code's hooks, never from a session."
-        if ctx.unattended and (refusal := _check_unattended(seg, prog)):
+        if ctx.unattended and (refusal := _check_unattended(seg, prog, ctx)):
             return refusal
+        if (inner := _shell_command(seg, prog)) is not None and (refusal := check_bash(inner, ctx)):
+            return refusal  # `bash -c 'git push origin main'`, `eval wm hook Stop`
         if prog == "wm" and (refusal := _check_wm_comment(seg, ctx) or _check_wm_set(seg, ctx)):
             return refusal
         if prog in ("cd", "pushd") and len(seg) > 1:
@@ -343,12 +407,33 @@ def check_bash(command: str, ctx: Context) -> str | None:
         if sub == "switch" and not set(sub_args) & {"-h", "--help"}:
             return _branch_msg(ctx, git_cwd)
         if sub == "checkout":
-            if "--" in sub_args or sub_args in ([], ["."]) or set(sub_args) & {"-p", "--patch"}:
+            if _restores_paths(sub_args):
                 continue
             return _branch_msg(ctx, git_cwd) + " To restore files use `git restore <path>` or `git checkout -- <path>`."
         if sub == "branch" and set(sub_args) & {"-m", "-M", "--move"}:
             return "Blocked: renaming branches breaks the workstream's branch mapping; keep the branch names."
     return None
+
+
+def _shell_command(seg: list[str], prog: str) -> str | None:
+    """The command line a shell runs from `-c` (also `-lc` and the like), or the words `eval` joins; else None."""
+    if prog == "eval":
+        return " ".join(seg[1:])
+    if prog not in SHELLS:
+        return None
+    for i, a in enumerate(seg[1:], 1):
+        if a.startswith("-") and not a.startswith("--") and "c" in a[1:]:
+            return next((w for w in seg[i + 1:] if not w.startswith("-")), None)
+    return None
+
+
+def _restores_paths(args: list[str]) -> bool:
+    """`git checkout` that restores files and leaves HEAD where it is: paths after `--` (a bare trailing `--` after a
+    branch still switches to it), nothing or `.`, or `-p`."""
+    if "--" in args:
+        at = args.index("--")
+        return bool(args[at + 1:]) or at == 0
+    return args in ([], ["."]) or bool(set(args) & {"-p", "--patch"})
 
 
 def _worktree(ctx: Context, git_cwd: Path) -> str | None:
@@ -379,6 +464,11 @@ def _check_git_unattended(git_opts: list[str], sub: str, args: list[str], git_cw
     if sub == "symbolic-ref" and (len([a for a in args if not a.startswith("-")]) >= 2
                                   or set(args) & {"-d", "--delete"}):
         return f"Blocked: moving HEAD to another branch {WAITS}"
+    if sub == "remote":
+        positional = [a for a in args if not a.startswith("-")]
+        listing = not positional and all(a in ("-v", "--verbose") for a in args)
+        if not listing and positional[:1] not in (["show"], ["get-url"]):
+            return f"Blocked: changing a git remote (where a push goes) {WAITS}"
     if sub == "push":
         return _check_push(args, git_cwd, ctx)
     return None
@@ -403,6 +493,8 @@ def _check_push(args: list[str], git_cwd: Path, ctx: Context) -> str | None:
             name = a[2:].split("=", 1)[0]
             if name and any(o.startswith(name) for o in PUSH_REFUSED):  # git takes unique prefixes: `--m` is --mirror
                 return refused
+            if name == "repo":  # names where the push goes, like a URL in place of the remote
+                return refused
             if a in PUSH_VALUE_OPTIONS:
                 i += 1
         elif a.startswith("-") and a != "-":
@@ -414,18 +506,28 @@ def _check_push(args: list[str], git_cwd: Path, ctx: Context) -> str | None:
                     break
         else:
             positional.append(a)
+    if positional and _url_or_path(positional[0]):
+        return (f"Blocked: while unattended, push only to a configured remote by its name (`git push -u origin "
+                f"{own}`), not to a URL or path ({positional[0]}); {WAITS}")
     refspecs = positional[1:]  # the first is the remote
-    if not refspecs:  # a bare push goes wherever git config says
+    if not refspecs or refspecs in (["HEAD"], ["+HEAD"]):  # a bare push goes wherever git config says
         return (f"Blocked: while unattended, name the branch: `git push -u origin {own}`. A push without one follows "
-                f"git config; {WAITS}")
+                f"git config, and HEAD may be on another branch; {WAITS}")
     if not all(_own_refspec(r, own) for r in refspecs):
         return refused
     return None
 
 
+def _url_or_path(remote: str) -> bool:
+    """A push target given as a URL (`https://`, `file:`, `git@host:path`, `host:path`) or a path, not a remote's
+    name."""
+    return ":" in remote or remote.startswith(("/", ".", "~"))
+
+
 def _own_refspec(refspec: str, own: str) -> bool:
-    """The branch, `HEAD`, `HEAD:<branch>` or `<branch>:<branch>`; a leading `+` only forces, like `-f`."""
-    return refspec.removeprefix("+") in (own, "HEAD", f"HEAD:{own}", f"{own}:{own}")
+    """The branch, `HEAD:<branch>` or `<branch>:<branch>`; a leading `+` only forces, like `-f`. A bare `HEAD` is
+    not: HEAD may have been moved to another branch."""
+    return refspec.removeprefix("+") in (own, f"HEAD:{own}", f"{own}:{own}")
 
 
 def _branch_msg(ctx: Context, git_cwd: Path) -> str:
