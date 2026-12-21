@@ -202,15 +202,20 @@ struct SettingsView: View {
                     get: { inboxEnabled },
                     set: { saveInbox(enabled: $0) }))
                     .disabled(savingInbox || (!inboxEnabled && inboxLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
-                TextField("Label", text: $inboxLabel)
+                // Saved as you type: a label left in the field with the window closed looked saved and wasn't. Only
+                // the user's edits (the Binding's setter), so loading the saved label or the suggestion never saves.
+                TextField("Label", text: Binding(
+                    get: { inboxLabel },
+                    set: { new in
+                        guard new != inboxLabel else { return }
+                        inboxLabel = new
+                        saveLabelSoon()
+                    }))
                     .focused($labelFocused)
                     .onSubmit { saveInbox(enabled: inboxEnabled) }
                     .onChange(of: labelFocused) { _, focused in
-                        if !focused { saveInbox(enabled: inboxEnabled) }
+                        if !focused, labelSave != nil { saveInbox(enabled: inboxEnabled) }
                     }
-                    // Saved as you type: a label left in the field with the window closed looked saved and wasn't.
-                    // Only while typing, so loading the saved label or the suggestion never saves.
-                    .onChange(of: inboxLabel) { if labelFocused { saveLabelSoon() } }
                     .onDisappear { if labelSave != nil { saveInbox(enabled: inboxEnabled) } }
                 Text("Only issues you wrote, assigned to you and labelled by you, in repos wm knows. Create the "
                      + "label in each repo you use it in. Other options are in config.toml.")
@@ -265,11 +270,12 @@ struct SettingsView: View {
         inboxProblems = info?.problems ?? []
     }
 
-    /// Save the label once the typing pauses. An empty field waits: it is usually on its way to a new label.
+    /// Save the label once the typing pauses: for longer while the inbox is on, as a half-typed label is live once
+    /// saved. An empty field waits: it is usually on its way to a new label.
     private func saveLabelSoon() {
         labelSave?.cancel()
         labelSave = Task {
-            try? await Task.sleep(for: .milliseconds(800))
+            try? await Task.sleep(for: .milliseconds(inboxEnabled ? 2000 : 800))
             guard !Task.isCancelled,
                   !inboxLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
             saveInbox(enabled: inboxEnabled)
@@ -281,12 +287,12 @@ struct SettingsView: View {
         guard !savingInbox else { return }  // a label typed meanwhile is saved when this one is done
         labelSave?.cancel()
         labelSave = nil
+        inboxError = nil  // also when the label is back to the saved one
         let before = inboxEnabled
         let label = inboxLabel.trimmingCharacters(in: .whitespacesAndNewlines)
         guard enabled != before || label != savedInboxLabel else { return }
         let typed = inboxLabel
         inboxEnabled = enabled
-        inboxError = nil
         savingInbox = true
         Task {
             defer {
