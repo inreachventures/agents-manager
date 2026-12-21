@@ -8,7 +8,7 @@ from agentmgr.config import GithubInbox
 
 
 def _settings(**kw):
-    base = dict(enabled=True, label="ws-alice", env={"A": "1"}, interval_seconds=60)
+    base = dict(enabled=True, label="wm-alice", env={"A": "1"}, interval_seconds=60)
     return GithubInbox(**{**base, **kw})
 
 

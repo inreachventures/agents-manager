@@ -669,7 +669,7 @@ class Server:
         return setup()
 
     def rpc_inbox_suggest_label(self) -> dict:
-        """`ws-<gh login>`, lower-cased, or None when gh can't say who is logged in. Only a success is kept, and only
+        """`wm-<gh login>`, lower-cased, or None when gh can't say who is logged in. Only a success is kept, and only
         for LOGIN_TTL seconds."""
         global _login
         if _login is None or time.monotonic() - _login[1] >= LOGIN_TTL:
@@ -677,7 +677,7 @@ class Server:
                 _login = (inbox_github.me(), time.monotonic())
             except inbox_github.GhError:
                 return {"label": None}
-        return {"label": f"ws-{_login[0]}".lower()}
+        return {"label": f"wm-{_login[0]}".lower()}
 
     def rpc_inbox_check(self) -> dict:
         """One pass now (the app calls it at launch and on wake). Problems are reported as notices, like the timer's."""

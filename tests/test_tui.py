@@ -117,7 +117,7 @@ def _tick_app(monkeypatch, check, *, turned_on=True):
     from agentmgr import config, inbox_github
 
     if turned_on:
-        config.save_github_inbox(True, "ws-alice")
+        config.save_github_inbox(True, "wm-alice")
     monkeypatch.setattr(inbox_github, "check", check)
     app = tui.Dashboard()
     notes = []

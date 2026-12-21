@@ -9,7 +9,7 @@ from agentmgr.cli import _core_commands, app
 runner = CliRunner()
 
 
-def turn_on(label="ws-alice"):
+def turn_on(label="wm-alice"):
     config.save_github_inbox(True, label)
 
 
@@ -33,7 +33,7 @@ def test_inbox_check_with_problems_points_to_doctor(env, monkeypatch):
 
     monkeypatch.setattr(inbox_github, "gh", boom)
     env.root.joinpath("home").mkdir(exist_ok=True)
-    (env.root / "home" / "config.toml").write_text('[github_inbox]\nenabled = true\nlabel = "ws-alice"\n'
+    (env.root / "home" / "config.toml").write_text('[github_inbox]\nenabled = true\nlabel = "wm-alice"\n'
                                                    'interval_seconds = 1\n')
     config.get_config.cache_clear()
     result = runner.invoke(app, ["inbox", "check"])

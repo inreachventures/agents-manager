@@ -21,11 +21,11 @@ def test_missing_table_is_off(env):
 
 
 def test_defaults(env):
-    _write('[github_inbox]\nenabled = true\nlabel = "ws-alice"\n')
+    _write('[github_inbox]\nenabled = true\nlabel = "wm-alice"\n')
     inbox, problems = load_github_inbox()
     assert problems == []
     assert inbox.active
-    assert inbox.label == "ws-alice"
+    assert inbox.label == "wm-alice"
     assert inbox.env == {}
     assert inbox.interval_seconds == 120
 
@@ -46,7 +46,7 @@ def test_enabled_without_label_is_a_problem(env):
     "env = {A = 1}",
 ])
 def test_bad_values_are_problems(env, line):
-    base = "" if line.startswith("label") else 'label = "ws-alice"\n'
+    base = "" if line.startswith("label") else 'label = "wm-alice"\n'
     _write(f"[github_inbox]\nenabled = true\n{base}{line}\n")
     inbox, problems = load_github_inbox()
     assert problems
@@ -54,14 +54,14 @@ def test_bad_values_are_problems(env, line):
 
 
 def test_non_bool_enabled_is_a_problem(env):
-    _write('[github_inbox]\nenabled = "yes"\nlabel = "ws-alice"\n')
+    _write('[github_inbox]\nenabled = "yes"\nlabel = "wm-alice"\n')
     inbox, problems = load_github_inbox()
     assert problems == ["enabled must be true or false"]
     assert inbox.enabled is False and inbox.active is False
 
 
 def test_unreadable_toml_is_a_problem(env):
-    _write('[github_inbox]\nenabled = true\nlabel = "ws-alice\n')
+    _write('[github_inbox]\nenabled = true\nlabel = "wm-alice\n')
     inbox, problems = load_github_inbox()
     assert len(problems) == 1 and problems[0].startswith("config.toml is unreadable")
     assert inbox.active is False
@@ -69,22 +69,22 @@ def test_unreadable_toml_is_a_problem(env):
 
 def test_save_keeps_the_rest(env):
     path = _write('# my notes\nremote_control = true\n\n[github_inbox]\nenv = { A = "1" }\n')
-    save_github_inbox(True, "ws-alice")
+    save_github_inbox(True, "wm-alice")
     text = path.read_text()
     assert "# my notes" in text
     assert "remote_control = true" in text
     inbox, problems = load_github_inbox()
     assert problems == []
     assert inbox.active
-    assert inbox.label == "ws-alice"
+    assert inbox.label == "wm-alice"
     assert inbox.env == {"A": "1"}
-    save_github_inbox(False, "ws-alice")  # a second save replaces the keys instead of repeating them
+    save_github_inbox(False, "wm-alice")  # a second save replaces the keys instead of repeating them
     assert load_github_inbox()[0].enabled is False
     assert path.read_text().count("enabled") == 1
 
 
 def test_save_without_label_clears_the_stored_one(env):
-    path = _write('[github_inbox]\nenabled = true\nlabel = "ws-alice"\ninterval_seconds = 60\n')
+    path = _write('[github_inbox]\nenabled = true\nlabel = "wm-alice"\ninterval_seconds = 60\n')
     save_github_inbox(False, None)
     assert "label" not in path.read_text()
     inbox, problems = load_github_inbox()
@@ -95,7 +95,7 @@ def test_save_without_label_clears_the_stored_one(env):
 
 def test_save_creates_the_table(env):
     path = _write("remote_control = true\n")
-    save_github_inbox(True, "ws-alice")
+    save_github_inbox(True, "wm-alice")
     assert "remote_control = true" in path.read_text()
     assert load_github_inbox()[0].active
 
@@ -112,7 +112,7 @@ def test_save_refuses_enabled_without_label(env):
 
 @pytest.mark.parametrize("key", ["PATH", "AGENTMGR_HOME", "AGENTMGR_AUX"])
 def test_env_keys_wm_sets_are_problems(env, key):
-    _write(f'[github_inbox]\nenabled = true\nlabel = "ws-alice"\nenv = {{ {key} = "/tmp/x", AWS_PROFILE = "ro" }}\n')
+    _write(f'[github_inbox]\nenabled = true\nlabel = "wm-alice"\nenv = {{ {key} = "/tmp/x", AWS_PROFILE = "ro" }}\n')
     inbox, problems = load_github_inbox()
     assert problems == [f"env {key} is set by wm and can't be overridden"]
     assert not inbox.active

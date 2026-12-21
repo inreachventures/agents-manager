@@ -13,11 +13,11 @@ LOGIN = "alice"
 
 
 def _settings(**kw):
-    base = dict(enabled=True, label="ws-alice", env={}, interval_seconds=60)
+    base = dict(enabled=True, label="wm-alice", env={}, interval_seconds=60)
     return GithubInbox(**{**base, **kw})
 
 
-def _issue(author=LOGIN, assignees=(LOGIN,), editor=None, events=((LOGIN, "ws-alice"),), title="Fix the login loop",
+def _issue(author=LOGIN, assignees=(LOGIN,), editor=None, events=((LOGIN, "wm-alice"),), title="Fix the login loop",
            body="Steps", edits=(LOGIN,), renames=(), edit_total=None, rename_total=None):
     return {"title": title, "body": body, "url": "", "author": {"login": author} if author else None,
             "editor": {"login": editor} if editor else None,
@@ -109,7 +109,7 @@ def test_repo_map_ssh_and_https(env):
 
 def _vet(fake, issue):
     fake.issues[("acme/web", 1)] = issue
-    return inbox_github.vet("acme", "web", 1, "ws-alice", LOGIN)
+    return inbox_github.vet("acme", "web", 1, "wm-alice", LOGIN)
 
 
 def test_vet_accepts_a_wholly_own_issue(fake):
@@ -132,16 +132,16 @@ def test_vet_not_assigned(fake):
 
 
 def test_vet_last_labeller_decides(fake):
-    issue, reason = _vet(fake, _issue(events=((LOGIN, "ws-alice"), ("mallory", "ws-alice"))))
+    issue, reason = _vet(fake, _issue(events=((LOGIN, "wm-alice"), ("mallory", "wm-alice"))))
     assert issue is None and "mallory" in reason
 
 
 def test_vet_earlier_other_labeller_does_not_matter(fake):
-    assert _vet(fake, _issue(events=(("mallory", "ws-alice"), (LOGIN, "ws-alice"))))[1] is None
+    assert _vet(fake, _issue(events=(("mallory", "wm-alice"), (LOGIN, "wm-alice"))))[1] is None
 
 
 def test_vet_other_labels_are_ignored(fake):
-    issue, reason = _vet(fake, _issue(events=((LOGIN, "ws-alice"), ("mallory", "bug"))))
+    issue, reason = _vet(fake, _issue(events=((LOGIN, "wm-alice"), ("mallory", "bug"))))
     assert reason is None
 
 
@@ -184,7 +184,7 @@ def test_vet_own_edits_and_renames_pass(fake):
 
 def test_vet_gh_failure_is_a_reason(monkeypatch):
     monkeypatch.setattr(inbox_github, "gh", lambda a: GhResult(1, "", "boom"))
-    assert inbox_github.vet("acme", "web", 1, "ws-alice", LOGIN)[0] is None
+    assert inbox_github.vet("acme", "web", 1, "wm-alice", LOGIN)[0] is None
 
 
 def test_claim_quotes_the_label(fake):
@@ -205,7 +205,7 @@ def test_check_creates_and_comments(fake, web):
     assert fake.kinds() == ["api user", "search", "graphql", "delete", "comment"]
     search_call = fake.calls[1]
     assert search_call[:2] == ["search", "issues"]
-    for flags in (["--author", "@me"], ["--assignee", "@me"], ["--label", "ws-alice"], ["--state", "open"],
+    for flags in (["--author", "@me"], ["--assignee", "@me"], ["--label", "wm-alice"], ["--state", "open"],
                   ["--sort", "created"], ["--order", "asc"]):
         assert any(search_call[i:i + 2] == flags for i in range(len(search_call))), flags
     assert len(fake.notified) == 1
@@ -239,7 +239,7 @@ def test_failed_new_puts_label_back(fake, web, monkeypatch):
     [out] = inbox_github.check(_settings(), launch=False)
     assert out.kind == "failed" and "checkout broken" in out.detail and fake.notified == []
     assert fake.kinds() == ["api user", "search", "graphql", "delete", "post"]
-    assert fake.calls[-1] == ["api", "-X", "POST", "repos/acme/web/issues/3/labels", "-f", "labels[]=ws-alice"]
+    assert fake.calls[-1] == ["api", "-X", "POST", "repos/acme/web/issues/3/labels", "-f", "labels[]=wm-alice"]
 
 
 def test_unexpected_error_in_new_puts_label_back(fake, web, monkeypatch):
@@ -281,7 +281,7 @@ def test_cap_and_order(fake, web):
     assert len(db.list_workstreams(db.connect())) == 5
     assert sum(1 for c in fake.calls if c[:3] == ["api", "-X", "DELETE"]) == 5
     deleted = [c[3] for c in fake.calls if c[:3] == ["api", "-X", "DELETE"]]
-    assert deleted == [f"repos/acme/web/issues/{n}/labels/ws-alice" for n in range(1, 6)]
+    assert deleted == [f"repos/acme/web/issues/{n}/labels/wm-alice" for n in range(1, 6)]
 
 
 def test_lock_refuses_second_pass(fake, web):

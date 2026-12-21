@@ -2,8 +2,9 @@
 
 **One ticket. Every repo it touches. One Claude Code conversation, kept on the rails.**
 
-Other agent tools model a *session*: one agent, one repo, one branch. `wm` models a *task*: one ticket, N repos,
-one conversation, N PRs and one definition of done.
+Other agent tools model a *session*: one agent, one repo, one branch. `wm` (workstream manager) models a *task*: one
+ticket, N repos, one conversation, N PRs and one definition of done. Each task is a workstream, named after
+its ticket (`PROJ-313`), or `WS-7` without one.
 
 - 🎙️ **Describe the task by voice or text.** Claude writes the brief and picks the repos it needs.
 - 🌳 **An isolated git worktree per repo**, on a branch named after the ticket. Your main checkouts stay clean.
@@ -191,7 +192,7 @@ Off by default. Turn it on in Settings → wm, or in `config.toml`:
 ```toml
 [github_inbox]
 enabled = true
-label = "ws-alice"   # your own label; create it in each repo you want to use it in
+label = "wm-alice"   # your own label; create it in each repo you want to use it in
 ```
 
 Only issues you wrote, assigned to you, labelled by you, never edited by anyone else, in repos `wm` knows, are used.
