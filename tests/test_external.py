@@ -773,6 +773,13 @@ def _settings(ws) -> dict:
 
 TYPED = {"promptSource": "typed", "turnOrigin": "human", "origin": {"kind": "human"}}
 SCHEDULED = {"isMeta": True, "promptSource": "system", "turnOrigin": "scheduled", "wakeupSource": "loop_wakeup"}
+# as Claude Code 2.1.353 records them
+TYPED_COMMAND = {"turnOrigin": "human", "origin": {"kind": "human"}}
+SCHEDULED_COMMAND = {"turnOrigin": "scheduled", "wakeupSource": "schedule_wakeup"}
+TASK_NOTIFICATION = {"promptSource": "system", "origin": {"kind": "task-notification"}}
+PEER = {"isMeta": True, "promptSource": "system", "origin": {"kind": "peer"}}
+COMMAND = ("<command-message>ship</command-message>\n<command-name>/ship</command-name>\n"
+           "<command-args>now</command-args>")
 
 
 def _transcript(ws) -> Path:
@@ -906,7 +913,9 @@ def test_a_background_task_reporting_back_is_not_a_takeover(env, monkeypatch, ca
     ws = _until_takeover("unattended")
     _prompt(monkeypatch, capsys, ws, "eng-agent opened this workstream. Start now.")
     notice = "<task-notification> <task-id>b7de</task-id> <status>completed</status></task-notification>"
-    assert _prompt(monkeypatch, capsys, ws, notice) == {}
+    assert _prompt(monkeypatch, capsys, ws, notice, marks=TASK_NOTIFICATION) == {}
+    assert _prompt(monkeypatch, capsys, ws, "from another session", marks=PEER) == {}
+    assert _prompt(monkeypatch, capsys, ws, notice) == {}  # tag-wrapped text never counts, however it is marked
     assert _settings(ws)["ask"] == ASKS
     assert db.get_launch(db.connect(), ws.key).asks_until_takeover
     pasted = '<pasted_content id="a1">\nTraceback\n</pasted_content id="a1">\nwhy?'
@@ -923,9 +932,32 @@ def test_a_scheduled_prompt_is_not_a_takeover(env, monkeypatch, capsys):
     assert "user has joined this session" in out["hookSpecificOutput"]["additionalContext"]
 
 
+def test_a_typed_slash_command_is_a_takeover_and_a_scheduled_one_is_not(env, monkeypatch, capsys):
+    ws = _until_takeover("slash")
+    assert _prompt(monkeypatch, capsys, ws, COMMAND, marks=SCHEDULED_COMMAND) == {}
+    _record(ws, {"type": "user", "isMeta": True, "message": {"role": "user", "content": "the command's text"}})
+    assert _prompt(monkeypatch, capsys, ws, "noted", marks={}) == {}  # an unmarked entry isn't a prompt
+    assert _settings(ws)["ask"] == ASKS
+    out = _prompt(monkeypatch, capsys, ws, COMMAND, marks=TYPED_COMMAND)
+    assert "user has joined this session" in out["hookSpecificOutput"]["additionalContext"]
+    assert hooks._prompt_text({"message": {"content": COMMAND}}) == "/ship now"
+
+
+def test_odd_transcript_lines_are_skipped(env, tmp_path):
+    transcript = tmp_path / "t.jsonl"
+    typed = json.dumps({"type": "user", **TYPED, "message": {"content": "go"}})
+    transcript.write_text("\n".join([typed, '["promptSource"]', '{"promptSource": "x"', "x" * 5_000_000]))
+    started = time.monotonic()
+    assert hooks.latest_prompt_entry(transcript)["message"]["content"] == "go"
+    assert time.monotonic() - started < 2  # one long line is joined once, not once per block
+    transcript.write_bytes(b"\xff\xfe" + typed.encode())
+    assert hooks.latest_prompt_entry(transcript) is None
+
+
 def test_a_prompt_without_marks_is_not_a_takeover(env, monkeypatch, capsys):
     ws = _until_takeover("old claude")
     assert _prompt(monkeypatch, capsys, ws, "ok", marks={"promptSource": "typed"}) == {}  # no origin: can't tell
+    assert _prompt(monkeypatch, capsys, ws, "ok", marks={**TYPED, "isMeta": True}) == {}
     assert _prompt(monkeypatch, capsys, ws, "ok", marks={}) == {}
     assert _settings(ws)["ask"] == ASKS
 

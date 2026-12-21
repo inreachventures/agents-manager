@@ -340,44 +340,66 @@ def _status(conn, ws: db.Workstream, event: str, payload: dict, result: HookResu
 
 
 _TAIL_BLOCK = 1 << 16
+PROMPT_MARKS = ("promptSource", "turnOrigin", "origin")  # on prompt entries only, never on tool results
+
+
+def _is_prompt_entry(line: bytes) -> dict | None:
+    if not any(f'"{mark}"'.encode() in line for mark in PROMPT_MARKS):
+        return None
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return None  # a line still being written, or not JSON
+    if isinstance(entry, dict) and entry.get("type") == "user" and any(mark in entry for mark in PROMPT_MARKS):
+        return entry
+    return None
 
 
 def latest_prompt_entry(transcript: Path) -> dict | None:
-    """The transcript entry of the latest prompt the session was given, typed or not; None if there is none or the
-    file can't be read. Claude Code marks every prompt entry with `promptSource` (tool results carry none). Read
-    from the end, a block at a time: transcripts grow to megabytes and this runs on every tool call while a session
-    waits for its user."""
+    """The transcript entry of the latest prompt the session was given, by a person or not; None if there is none or
+    the file can't be read. Claude Code (2.1.353) marks prompt entries with `turnOrigin`, `promptSource` and `origin`
+    (a typed slash command carries `turnOrigin` and `origin` only); tool results and a command's expanded text carry
+    none. Read from the end, a block at a time: transcripts grow to megabytes and this runs on every tool call while
+    a session waits for its user."""
     try:
         with transcript.open("rb") as f:
-            f.seek(0, os.SEEK_END)
-            end = f.tell()
-            tail = b""
+            end = f.seek(0, os.SEEK_END)
+            partial: list[bytes] = []  # the start of the earliest line seen so far, newest block last
             while end > 0:
                 start = max(0, end - _TAIL_BLOCK)
                 f.seek(start)
-                tail = f.read(end - start) + tail
+                block = f.read(end - start)
                 end = start
-                lines = tail.split(b"\n")
-                if end > 0:
-                    tail, lines = lines[0], lines[1:]  # the first line may be cut: read it whole with the next block
-                else:
-                    tail = b""
+                cut = block.find(b"\n")
+                if cut == -1 and end > 0:
+                    partial.insert(0, block)  # one long line: join it once, when its start turns up
+                    continue
+                head, body = (block[:cut], block[cut + 1:]) if end > 0 else (b"", block)
+                lines = (body + b"".join(partial)).split(b"\n")
+                partial = [head] if end > 0 else []
                 for line in reversed(lines):
-                    if b'"promptSource"' in line:
-                        with contextlib.suppress(ValueError):
-                            entry = json.loads(line)
-                            if entry.get("type") == "user" and "promptSource" in entry:
-                                return entry
-    except OSError:
+                    if (entry := _is_prompt_entry(line)) is not None:
+                        return entry
+    except (OSError, ValueError):
         return None
     return None
 
 
+_COMMAND = re.compile(r"<command-name>(.*?)</command-name>", re.DOTALL)
+_COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.DOTALL)
+
+
 def _prompt_text(entry: dict) -> str:
+    """The prompt as the person sent it: a typed slash command (recorded wrapped in tags) as `/name args`."""
     content = (entry.get("message") or {}).get("content")
     if isinstance(content, list):
         content = " ".join(b.get("text", "") for b in content if isinstance(b, dict))
-    return content if isinstance(content, str) else ""
+    if not isinstance(content, str):
+        return ""
+    if name := _COMMAND.search(content):
+        args = _COMMAND_ARGS.search(content)
+        return " ".join(p for p in (name[1].strip(), args[1].strip() if args else "") if p)
+    return typed_text(content)
 
 
 def _take_over(conn, ws: db.Workstream, payload: dict) -> str | None:
@@ -396,7 +418,7 @@ def _take_over(conn, ws: db.Workstream, payload: dict) -> str | None:
         entry = latest_prompt_entry(Path(payload.get("transcript_path") or ""))
         if entry is None or entry.get("isMeta") or (entry.get("origin") or {}).get("kind") != "human":
             return None
-        prompt = typed_text(_prompt_text(entry))
+        prompt = _prompt_text(entry)
         if not prompt:
             return None
         from . import workstream  # here, not at the top: it pulls in rapidfuzz, and every tool call runs a hook
