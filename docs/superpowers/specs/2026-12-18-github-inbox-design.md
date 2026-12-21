@@ -114,11 +114,20 @@ shared memory folder, plugin extras) plus, for an inbox workstream:
 | Pre-approved | Rule |
 |---|---|
 | File edits inside the workstream's repo folders | `Edit(./<folder>/**)` for each repo folder, including repos added later with `wm add-repo` |
+| Reading its repos with git | `Bash(git -C <folder> status)`, `log`, `diff` and `show`, each alone and with arguments, for each repo folder |
 | Comments on the issue that started it | `Bash(wm comment KEY *)` |
 
 Claude Code refuses edits to `.git` and its own `.claude/` settings even under a matching allow rule (checked on
 Claude Code 2.1.353), and wm's guard still keeps edits inside the workstream. Edited files don't run until the
 user approves a command, and then the user is there.
+
+Manual mode asks before every git command a session runs from the workstream folder, read-only ones included
+(`git -C repo log`, `cd repo && git status`), because a repo's hooks and config could run code. These repos are the
+user's own, so the read-only subcommands above are pre-approved in the `git -C <folder>` form, and TASK.md tells the
+session to use that form. Claude Code still asks when such a command is chained with another, redirected, or holds a
+command substitution (checked on 2.1.353). One gap is left: `git log` and `git diff` take `--output=<file>`, which
+writes a local file; nothing leaves the machine. *(Added after the trial: the first inbox session stopped at a
+prompt on its very first `git -C … log`.)*
 
 Nothing else is pre-approved: running tests, any command that changes something, commits, pushes, PRs, `gh`
 writes and every MCP tool wait for the user. The user approves calls one by one, or switches the session to
@@ -128,7 +137,7 @@ to lift: the session stays in `manual` until the user changes it, and `wm resume
 **Telling the session.** The TASK.md wm writes for an inbox issue opens with a section saying that the session
 was started from an issue while the user is away, that anything needing approval waits until they're back, and
 that it should get as far as it can first: read the issue and the code, write real "Done when" criteria, plan,
-make the changes as file edits, record what it did and what's left in "Decisions & progress", and post a short
+make the changes as file edits (reading with Claude Code's read tools and `git -C <folder>`), record what it did and what's left in "Decisions & progress", and post a short
 summary on the issue with `wm comment`. Only then does it take the first step that needs approval, having listed
 everything still waiting in TASK.md so the user can approve it in one go. TASK.md is imported into the session's
 context, so the instruction survives compaction.

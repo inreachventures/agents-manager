@@ -191,14 +191,24 @@ def repo_instruction_imports(repos: list[RepoLink]) -> list[str]:
     return found
 
 
+GIT_READS = ("status", "log", "diff", "show")
+
+
 def allowed_tools(ws: Workstream, memory_dir: Path, extra: list[str], issue: str | None,
                   repo_folders: list[str]) -> list[str]:
     """Pre-approved tools, passed with --allowedTools rather than written to settings.json: project-level
     allow rules make Claude Code re-ask for folder trust on every new workstream folder.
 
     A workstream the inbox started from `issue` runs in manual mode while the user is away, so it may also edit files
-    in its repo folders and post on that issue with `wm comment`; everything else waits for the user."""
-    away = [f"Bash(wm comment {ws.key} *)", *(f"Edit(./{folder}/**)" for folder in repo_folders)] if issue else []
+    in its repo folders, read them with git and post on that issue with `wm comment`; everything else waits for the
+    user. Manual mode asks before any git command run from the workstream folder (a repo's hooks and config could run
+    code), so the read-only ones are pre-approved in the `git -C <folder>` form, the one TASK.md tells the session to
+    use."""
+    away = [f"Bash(wm comment {ws.key} *)"] if issue else []
+    for folder in repo_folders if issue else []:
+        away.append(f"Edit(./{folder}/**)")
+        for sub in GIT_READS:
+            away += [f"Bash(git -C {folder} {sub})", f"Bash(git -C {folder} {sub} *)"]
     return [f"Bash(wm set {ws.key} *)", f"Bash(wm add-repo {ws.key} *)", f"Edit(./{TASK_FILE})",
             f"Edit(//{str(memory_dir).strip('/')}/**)", *away, *extra]
 

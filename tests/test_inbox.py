@@ -130,6 +130,8 @@ def test_an_inbox_session_starts_in_manual_mode_with_edits_and_comments_allowed(
     assert cmd[cmd.index("--permission-mode") + 1] == "manual"
     assert f"Bash(wm comment {ws.key} *)" in allowed
     assert "Edit(./acme-web/**)" in allowed
+    assert {"Bash(git -C acme-web status)", "Bash(git -C acme-web diff *)"} <= set(allowed)
+    assert not any("commit" in a or "push" in a for a in allowed)
     workstream.add_repo(ws.key, "release-tools")  # a repo added later is editable too
     assert "Edit(./release-tools/**)" in _allowed(ws)[0]
 
@@ -138,4 +140,4 @@ def test_other_sessions_get_neither(env):
     ws = workstream.new(launch=False, name="x", repo_queries=["acme-web"])
     db.set_launch(db.connect(), ws.key, db.Launch("auto", {}, [], ["mcp__*"], True, None, None))
     allowed, _ = _allowed(ws)
-    assert not any("wm comment" in a or a.startswith("Edit(./acme-web") for a in allowed)
+    assert not any("wm comment" in a or "acme-web" in a for a in allowed)

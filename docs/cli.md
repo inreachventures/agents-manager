@@ -257,6 +257,8 @@ pre-approves only:
 
 - editing files inside the workstream's repo folders (Claude Code still refuses `.git` and its own `.claude/`
   settings), and TASK.md;
+- `git -C <repo folder> status`, `log`, `diff` and `show`: manual mode asks before any other git command run from
+  the workstream folder, read-only ones included;
 - `wm comment KEY`, to post on the issue that started it;
 - `wm set KEY` and `wm add-repo KEY`, as in every workstream.
 
