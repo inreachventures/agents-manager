@@ -149,7 +149,11 @@ class Launch:
     into it that is not `start_prompt`, the one wm started the session with); then they are dropped.
 
     `issue`: the GitHub issue (`owner/name#n`) the inbox started this workstream from. Its session may edit files in
-    its repo folders and post on this issue with `wm comment` without asking."""
+    its repo folders and post on this issue with `wm comment` without asking.
+
+    `away`: the user has not joined the session yet. wm's `PermissionRequest` hook declines every permission prompt,
+    so the session notes the step as waiting and carries on instead of stopping. The user's first typed prompt (as
+    for `asks_until_takeover`) clears it."""
     permission_mode: str | None
     env: dict[str, str]
     deny_tools: list[str]
@@ -157,14 +161,16 @@ class Launch:
     asks_until_takeover: bool
     start_prompt: str | None
     issue: str | None
+    away: bool
 
     @classmethod
     def empty(cls) -> Launch:
-        return cls(None, {}, [], [], False, None, None)
+        return cls(None, {}, [], [], False, None, None, False)
 
     def _fields(self) -> dict:
         return {"permission_mode": self.permission_mode, "env": self.env, "deny_tools": self.deny_tools,
-                "ask_tools": self.ask_tools, "asks_until_takeover": self.asks_until_takeover, "issue": self.issue}
+                "ask_tools": self.ask_tools, "asks_until_takeover": self.asks_until_takeover, "issue": self.issue,
+                "away": self.away}
 
     def to_json(self) -> str:
         return json.dumps({**self._fields(), "start_prompt": self.start_prompt})
@@ -182,7 +188,7 @@ class Launch:
         data = json.loads(text)
         return cls(data.get("permission_mode"), dict(data.get("env") or {}), list(data.get("deny_tools") or []),
                    list(data.get("ask_tools") or []), bool(data.get("asks_until_takeover")), data.get("start_prompt"),
-                   data.get("issue"))
+                   data.get("issue"), bool(data.get("away")))
 
 
 class ExternalIdTaken(Exception):

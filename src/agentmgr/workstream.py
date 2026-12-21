@@ -228,9 +228,9 @@ def new(ticket: str | None = None, name: str | None = None, repo_queries: list[s
 
     task_text = _read_task_file(task_file) if task_file else None
     start_prompt = task or (TASK_FILE_PROMPT if task_file else None)
-    if launch_settings and launch_settings.asks_until_takeover:
-        if not launch_settings.ask_tools:
-            raise WorkstreamError("--asks-until-takeover needs at least one --ask-tool")
+    if launch_settings and launch_settings.asks_until_takeover and not launch_settings.ask_tools:
+        raise WorkstreamError("--asks-until-takeover needs at least one --ask-tool")
+    if launch_settings and (launch_settings.asks_until_takeover or launch_settings.away):
         launch_settings = replace(launch_settings, start_prompt=start_prompt)
     if launch:
         _check_session_tools()  # before anything is made for a session that can't start
@@ -355,22 +355,31 @@ TAKEN_OVER_NOTE = ("[wm] The user has joined this session, so the ask rules the 
                    "(`permissions.ask` in .claude/settings.json) are gone. Work with the user as in any workstream.")
 
 
-def take_over(conn, ws: db.Workstream, prompt: str) -> bool:
-    """The user typed a prompt into the session. If its ask rules last only until takeover and this is not the prompt
-    wm started the session with, the user has taken over: drop the ask rules, from settings.json now and from every
-    later regeneration. True when that happened."""
+ARRIVED_NOTE = ("[wm] The user has joined this session. Steps that were declined while they were away will now ask "
+                "them for approval when you run them.")
+
+
+def take_over(conn, ws: db.Workstream, prompt: str) -> str | None:
+    """The user typed a prompt into the session. If its ask rules last only until takeover, or it was started while the
+    user was away, and this is not the prompt wm started the session with, the user has taken over: drop the ask rules
+    (from settings.json now and from every later regeneration) and stop declining permission prompts. Returns the note
+    for Claude when that happened."""
     launch = db.get_launch(conn, ws.key)
-    if not launch.asks_until_takeover:
-        return False
+    if not (launch.asks_until_takeover or launch.away):
+        return None
     if launch.start_prompt is not None and prompt.strip() == launch.start_prompt.strip():
-        return False
-    db.set_launch(conn, ws.key, replace(launch, ask_tools=[], asks_until_takeover=False, start_prompt=None))
+        return None
+    if not launch.asks_until_takeover:
+        db.set_launch(conn, ws.key, replace(launch, away=False, start_prompt=None))
+        return ARRIVED_NOTE
+    db.set_launch(conn, ws.key, replace(launch, ask_tools=[], asks_until_takeover=False, away=False,
+                                        start_prompt=None))
     try:
         regenerate(conn, ws)
     except BaseException:
         db.set_launch(conn, ws.key, launch)  # settings.json still asks: the next prompt tries again
         raise
-    return True
+    return TAKEN_OVER_NOTE
 
 
 # ---------------------------------------------------------------------------- set

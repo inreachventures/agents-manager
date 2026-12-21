@@ -27,7 +27,7 @@ other people will want to change.
 - The session starts on the work without waiting for you and **gets as far as it can without running anything**:
   it reads the issue and the code, writes the plan into TASK.md, makes the change as file edits in its own repo
   folders and comments on the issue that started it. Everything else (running a command that changes anything,
-  tests, commits, pushes, PRs, every MCP tool) waits at a permission prompt until you arrive and approve it.
+  tests, commits, pushes, PRs, every MCP tool) is noted as waiting, and you approve it when you arrive.
 - Anyone can turn it on from the app's Settings or `config.toml`, and `wm doctor` says when it can't work.
 - The app can open at login, so after a reboot the inbox is checked without anyone opening the app.
 
@@ -130,16 +130,30 @@ writes a local file; nothing leaves the machine. *(Added after the trial: the fi
 prompt on its very first `git -C … log`.)*
 
 Nothing else is pre-approved: running tests, any command that changes something, commits, pushes, PRs, `gh`
-writes and every MCP tool wait for the user. The user approves calls one by one, or switches the session to
-another mode (Shift+Tab) once they have read what it did. There is no takeover detection and nothing for wm
-to lift: the session stays in `manual` until the user changes it, and `wm resume` starts it in `manual` again.
+writes and every MCP tool need the user's approval.
+
+**Declining instead of waiting.** A prompt nobody answers stops the whole session, and models reach for Bash
+constantly (`find -exec cat`, `git -C … log`), so a session left at a prompt gets almost nothing done. While the
+user is away, wm's `PermissionRequest` hook (registered in every workstream's settings, a no-op elsewhere)
+declines each permission prompt with a message: the step needs the user's approval and they are away, don't look for
+another way to do it, note it in TASK.md as waiting, carry on, and when nothing else is left post a summary with
+`wm comment` and end the turn. The session then keeps working on everything else. This is a convenience layered on
+`manual` mode, not the protection: if the hook fails, is missing or is fooled, Claude Code shows its prompt, and
+nothing runs without the user.
+
+"Away" is a flag in the workstream's launch settings, set by the inbox. The user's first typed prompt clears it,
+by the same test as `--asks-until-takeover` (not the prompt wm started the session with, and not a turn Claude
+Code sends on its own); wm adds a note telling the session the user has joined. From then on prompts reach the
+user, who approves the waiting steps one by one or switches mode (Shift+Tab). The session stays in `manual` until
+the user changes it, and `wm resume` starts it in `manual` again. A turn wrongly taken for the user (a scheduled
+wakeup, see below) only ends the declining early: the session then stops at a prompt, which is safe.
 
 **Telling the session.** The TASK.md wm writes for an inbox issue opens with a section saying that the session
 was started from an issue while the user is away, that anything needing approval waits until they're back, and
 that it should get as far as it can first: read the issue and the code, write real "Done when" criteria, plan,
-make the changes as file edits (reading with Claude Code's read tools and `git -C <folder>`), record what it did and what's left in "Decisions & progress", and post a short
-summary on the issue with `wm comment`. Only then does it take the first step that needs approval, having listed
-everything still waiting in TASK.md so the user can approve it in one go. TASK.md is imported into the session's
+make the changes as file edits (reading with Claude Code's read tools and `git -C <folder>`), list each declined
+step in "Decisions & progress" as waiting and carry on, and when nothing else is left post a short summary on the
+issue with `wm comment` and end its turn. TASK.md is imported into the session's
 context, so the instruction survives compaction.
 
 **Commenting on its own issue.** The session may post progress and questions on its issue, so the user sees
@@ -294,8 +308,9 @@ independent of the inbox: it is useful on its own, and the inbox caption in Sett
 - How to extend `_save_keys` or add a table saver.
 - RPC names, Settings captions and comment wording beyond the meaning given here.
 - Tests: `wm comment` posting to the issue in the launch settings, ignoring external ids, and failing without
-  one; inbox sessions starting in `manual` with the repo-folder edit rules and `wm comment` allowed, and other
-  workstreams without them; the author, assignee, labeller and editor checks each rejecting another user; an enabled config
+  one; inbox sessions starting in `manual` with the repo-folder edit and git-read rules and `wm comment` allowed,
+  and other workstreams without them; the `PermissionRequest` hook declining while away, not after the user's
+  first typed prompt, never in other workstreams; the author, assignee, labeller and editor checks each rejecting another user; an enabled config
   with no label doing nothing; the claim backing off on a 404
   and putting the label back after a failed `new`; repo matching over SSH and HTTPS remotes and a
   non-GitHub remote; an issue already held (active, archived, by hand); no second comment on the next pass; the lock refusing a second pass; the

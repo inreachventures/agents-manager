@@ -1,3 +1,4 @@
+import json
 import subprocess
 
 import pytest
@@ -39,7 +40,7 @@ def test_start_creates_a_manual_mode_workstream(env):
     assert outcome.kind == "created" and outcome.name == "fix the login"
     conn = db.connect()
     launch = db.get_launch(conn, outcome.key)
-    assert launch == db.Launch("manual", {"A": "1"}, [], [], False, None, "acme/web#3")
+    assert launch == db.Launch("manual", {"A": "1"}, [], [], False, workstream.TASK_FILE_PROMPT, "acme/web#3", True)
     assert db.find_by_external_id(conn, "github:acme/web#3").key == outcome.key
     ws = db.get_workstream(conn, outcome.key)
     assert "## Intake" not in (ws.path / "CLAUDE.md").read_text()
@@ -72,7 +73,7 @@ def _fake_gh(monkeypatch, returncode=0):
 
 def _from_issue(issue="acme/web#3"):
     ws = workstream.new(launch=False, name="x")
-    db.set_launch(db.connect(), ws.key, db.Launch("manual", {}, [], [], False, None, issue))
+    db.set_launch(db.connect(), ws.key, db.Launch("manual", {}, [], [], False, None, issue, False))
     return ws
 
 
@@ -138,6 +139,42 @@ def test_an_inbox_session_starts_in_manual_mode_with_edits_and_comments_allowed(
 
 def test_other_sessions_get_neither(env):
     ws = workstream.new(launch=False, name="x", repo_queries=["acme-web"])
-    db.set_launch(db.connect(), ws.key, db.Launch("auto", {}, [], ["mcp__*"], True, None, None))
+    db.set_launch(db.connect(), ws.key, db.Launch("auto", {}, [], ["mcp__*"], True, None, None, False))
     allowed, _ = _allowed(ws)
     assert not any("wm comment" in a or "acme-web" in a for a in allowed)
+
+
+def _hook(monkeypatch, capsys, ws, event, **extra):
+    from .test_guard_hooks import run_hook
+
+    monkeypatch.setattr("agentmgr.notify.notify", lambda *a: None)
+    out = run_hook(monkeypatch, capsys, event, {"session_id": ws.session_id, "cwd": ws.folder, **extra})
+    return json.loads(out) if out else {}
+
+
+def test_permission_prompts_are_declined_until_the_user_arrives(env, monkeypatch, capsys):
+    outcome = inbox.start(_item(), _settings(), launch=False)
+    ws = db.get_workstream(db.connect(), outcome.key)
+    request = {"tool_name": "Bash", "tool_input": {"command": "pytest"}}
+    decision = _hook(monkeypatch, capsys, ws, "PermissionRequest", **request)["hookSpecificOutput"]["decision"]
+    assert decision["behavior"] == "deny"
+    assert f"wm comment {ws.key}" in decision["message"]
+    # the prompt wm started the session with is not the user arriving
+    assert _hook(monkeypatch, capsys, ws, "UserPromptSubmit", prompt=workstream.TASK_FILE_PROMPT) == {}
+    assert db.get_launch(db.connect(), ws.key).away
+    note = _hook(monkeypatch, capsys, ws, "UserPromptSubmit", prompt="go ahead")
+    assert note["hookSpecificOutput"]["additionalContext"].startswith("[wm] The user has joined this session.")
+    launch = db.get_launch(db.connect(), ws.key)
+    assert not launch.away and launch.issue == "acme/web#3" and launch.permission_mode == "manual"
+    assert _hook(monkeypatch, capsys, ws, "PermissionRequest", **request) == {}  # Claude Code asks the user now
+
+
+def test_other_sessions_get_their_permission_prompts(env, monkeypatch, capsys):
+    ws = workstream.new(launch=False, name="x")
+    assert _hook(monkeypatch, capsys, ws, "PermissionRequest", tool_name="Bash") == {}
+
+
+def test_settings_register_the_permission_request_hook(env):
+    ws = workstream.new(launch=False, name="x")
+    hooks = json.loads((ws.path / ".claude" / "settings.json").read_text())["hooks"]
+    assert hooks["PermissionRequest"][0]["hooks"][0]["command"].endswith("hook PermissionRequest")

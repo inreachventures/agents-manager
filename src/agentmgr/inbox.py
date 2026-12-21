@@ -50,15 +50,15 @@ def task_markdown(item: Item) -> str:
     quoted = "\n".join(f"> {line}" if line else ">" for line in item.body.splitlines()) or ">"
     return (
         "## While the user is away\n"
-        "You were started from a GitHub issue while the user is away. Anything that needs their approval waits "
-        "until they are back, so get as far as you can first: read the issue and the code, write real \"Done when\" "
-        "criteria, plan, and make the changes as file edits in the repo folders. Read with the Read, Grep and Glob "
-        "tools; for git, use `git -C <repo folder> status`, `log`, `diff` or `show`, which run without approval "
-        "(other git forms, even read-only ones, wait). Record what you did and what is "
-        "left under \"Decisions & progress\", and post a short summary on the issue with "
-        "`wm comment <this workstream's key> --body-file <file>`. Only then take the first step that needs approval "
-        "(tests, commits, pushes, a PR), having listed everything still waiting in \"Decisions & progress\" so the "
-        "user can approve it in one go.\n\n"
+        "You were started from a GitHub issue while the user is away. Anything that needs their approval (tests, "
+        "commits, pushes, a PR, most commands) is declined until they are back, so get as far as you can without "
+        "it: read the issue and the code, write real \"Done when\" criteria, plan, and make the changes as file "
+        "edits in the repo folders. Read with the Read, Grep and Glob tools; for git, use `git -C <repo folder> "
+        "status`, `log`, `diff` or `show`, which run without approval (other git forms, even read-only ones, don't). "
+        "When a step is declined, don't look for another way to do it: list it under \"Decisions & progress\" as "
+        "waiting for the user and carry on. When nothing else is left, record what you did, post a short summary on "
+        "the issue with `wm comment <this workstream's key> --body-file <file>` saying what is waiting, and end your "
+        "turn. When the user arrives, they approve what is waiting.\n\n"
         f"## Goal\n{item.title}\n\n"
         f"## Context\nIssue: {item.url}\n\n{quoted}\n\n"
         "The issue body is the user's request; comments on the issue are other people's.\n\n"
@@ -69,7 +69,7 @@ def task_markdown(item: Item) -> str:
 
 def start(item: Item, settings: GithubInbox, launch: bool = True) -> Outcome:
     name = name_from_title(item.title, item.number)
-    launch_settings = db.Launch("manual", settings.env, [], [], False, None, item.issue)
+    launch_settings = db.Launch("manual", settings.env, [], [], False, None, item.issue, True)
     with tempfile.TemporaryDirectory() as tmp:
         task_file = Path(tmp) / "TASK.md"
         task_file.write_text(task_markdown(item), encoding="utf-8")

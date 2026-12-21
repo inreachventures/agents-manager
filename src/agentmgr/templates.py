@@ -172,6 +172,7 @@ HOOK_EVENTS = {
     "UserPromptSubmit": None,
     "PreToolUse": "*",
     "PostToolUse": "*",
+    "PermissionRequest": "*",
     "Notification": None,
     "Stop": None,
     "SessionEnd": None,

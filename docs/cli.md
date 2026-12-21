@@ -148,7 +148,8 @@ object:
 {"key": "WS-4", "archived": false, "folder": "/Users/you/workstreams/WS-4",
  "external_ids": ["acme-alerts:queue-stuck@2026-12-07", "github:acme/web#12"],
  "launch": {"permission_mode": "auto", "env": {"AWS_PROFILE": "acme-readonly"}, "deny_tools": ["Bash(rm *)"],
-            "ask_tools": ["Bash(gh pr merge *)"], "asks_until_takeover": false, "issue": null}}
+            "ask_tools": ["Bash(gh pr merge *)"], "asks_until_takeover": false, "issue": null,
+            "away": false}}
 ```
 
 `external_ids` lists the ids in the order they were added, and is empty when there are none.
@@ -252,7 +253,7 @@ once per run; `wm inbox check` prints it every time.
 ### What the session does before you arrive
 
 The session starts in Claude Code's `manual` permission mode and begins work at once. In that mode it can read
-anything and run read-only commands, but any other tool call waits at a permission prompt until you answer it. `wm`
+anything and run read-only commands, but any other tool call needs a permission prompt answered. `wm`
 pre-approves only:
 
 - editing files inside the workstream's repo folders (Claude Code still refuses `.git` and its own `.claude/`
@@ -262,15 +263,17 @@ pre-approves only:
 - `wm comment KEY`, to post on the issue that started it;
 - `wm set KEY` and `wm add-repo KEY`, as in every workstream.
 
-Everything else waits for you: running tests, any command that changes something, commits, pushes, PRs, `gh` writes
-and every MCP tool. Because the session can only do what is pre-approved, a command it writes some other way
-(`bash -c`, a script, a pipe into `sh`) waits too.
+Everything else needs your approval: running tests, any command that changes something, commits, pushes, PRs, `gh`
+writes and every MCP tool. Because the session can only do what is pre-approved, a command it writes some other way
+(`bash -c`, a script, a pipe into `sh`) needs approval too.
 
-Its TASK.md tells it to get as far as it can first: read the issue and the code, write real "Done when" criteria,
-plan, make the change as file edits, record what it did and what is left, and post a short summary on the issue.
-Only then does it take the first step that needs approval, with everything still waiting listed in TASK.md so you
-can approve it in one go. Approve the prompts one by one, or switch the session to another mode (Shift+Tab) once you
-have read what it did. `wm resume` starts it in `manual` again.
+Until you arrive, `wm` declines those prompts (through Claude Code's `PermissionRequest` hook) instead of leaving the
+session stuck on one, and tells the session to note the step as waiting and carry on. Its TASK.md tells it to get as
+far as it can: read the issue and the code, write real "Done when" criteria, plan, make the change as file edits, list
+what is waiting, and finally post a short summary on the issue. Your first message to the session ends the
+declining; from then on it asks you, so tell it to go ahead and approve the prompts, or switch it to another mode
+(Shift+Tab) once you have read what it did. `wm resume` starts it in `manual` again. If the hook ever fails, the
+session shows the prompt and waits, so nothing runs without you either way.
 
 The session comments on its issue only with `wm comment KEY --body TEXT` (or `--body-file PATH`, `-` for standard
 input). It posts to the issue the workstream was started from, as `wm` recorded it then, never to a target from the

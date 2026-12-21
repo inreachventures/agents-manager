@@ -344,13 +344,13 @@ def _take_over(conn, ws: db.Workstream, prompt: str) -> str | None:
     Only a prompt someone typed counts: a turn Claude Code sends on its own, such as a background task reporting
     back, arrives while the session is still unattended."""
     try:
-        if not typed_text(prompt) or not db.get_launch(conn, ws.key).asks_until_takeover:
+        launch = db.get_launch(conn, ws.key)
+        if not typed_text(prompt) or not (launch.asks_until_takeover or launch.away):
             return None  # the common case, without importing workstream
         from . import workstream  # here, not at the top: it pulls in rapidfuzz, and every tool call runs a hook
 
         with _plugin_output():  # regenerating runs plugins' CLAUDE.md handlers
-            taken_over = workstream.take_over(conn, ws, prompt)
-        return workstream.TAKEN_OVER_NOTE if taken_over else None
+            return workstream.take_over(conn, ws, prompt)
     except Exception as e:  # noqa: BLE001 - never break the prompt; the rules stay until the next one
         _log(f"UserPromptSubmit: takeover: {type(e).__name__}: {e}")
         return None
@@ -375,11 +375,30 @@ def _output(event: str, result: HookResult, text: str | None) -> None:
         _emit(out)
 
 
+def away_message(key: str) -> str:
+    return ("Not run: this needs the user's approval and they are away. Don't look for another way to do it. Note it "
+            "in TASK.md as waiting for the user and carry on with what you can do without approval. When nothing "
+            f"else is left, post a summary on the issue with `wm comment {key} --body-file <file>`, saying what is "
+            "waiting, and end your turn.")
+
+
+def _permission_request(conn, ws: db.Workstream) -> None:
+    """While the user is away (`Launch.away`), decline the prompt so the session carries on instead of waiting on it.
+    No output otherwise: Claude Code shows its prompt. If this hook fails, the prompt is shown too."""
+    if db.get_launch(conn, ws.key).away:
+        _emit({"hookSpecificOutput": {"hookEventName": "PermissionRequest",
+                                      "decision": {"behavior": "deny", "message": away_message(ws.key)}}})
+
+
 def dispatch(event: str, payload: dict) -> None:
     conn = db.connect()
     ws = _find(conn, payload)
     if ws is None:
         return  # not a managed session
+    if event == "PermissionRequest":
+        if not os.environ.get(AUX_ENV):
+            _permission_request(conn, ws)
+        return
     aux = os.environ.get(AUX_ENV) or None
     if event == "PreToolUse" and (reason := check_tool(conn, ws, payload, aux)):
         _deny(reason)

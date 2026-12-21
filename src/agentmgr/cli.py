@@ -129,7 +129,7 @@ def new(
     launch_settings = None
     if permission_mode or env or deny_tool or ask_tool:
         launch_settings = svc.db.Launch(permission_mode, _run(svc.parse_env, env or []), deny_tool or [],
-                                        ask_tool or [], asks_until_takeover, None, None)
+                                        ask_tool or [], asks_until_takeover, None, None, False)
     if adopt:
         ws = _run(svc.new, ticket=ticket, name=name, task=task, launch=False)
         typer.echo(f"created {ws.key} in {ws.folder}")
