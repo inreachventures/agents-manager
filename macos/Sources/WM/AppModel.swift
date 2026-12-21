@@ -75,6 +75,7 @@ final class AppModel {
     @ObservationIgnored private var restarts = 0
     @ObservationIgnored private var quitting = false
     @ObservationIgnored private var focusObservers: [NSObjectProtocol] = []
+    @ObservationIgnored private var wakeObserver: NSObjectProtocol?
 
     // MARK: - Derived
 
@@ -161,6 +162,8 @@ final class AppModel {
             return
         }
         observeFocus()
+        observeWake()
+        checkInbox()
         Task { await loadPlugins() }
         if restarting { Task { await loadSetup() } }  // the first state of a restart doesn't load it
         diffLoop?.cancel()
@@ -185,6 +188,20 @@ final class AppModel {
             }
         }
         reportFocus(NSApp.isActive)
+    }
+
+    /// GitHub issues written while the Mac slept are picked up when it wakes.
+    private func observeWake() {
+        guard wakeObserver == nil else { return }
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkInbox() }
+        }
+    }
+
+    /// Ask wm to look at the GitHub inbox. Errors are ignored: the server reports problems as notices.
+    private func checkInbox() {
+        Task { _ = try? await backend.requestData("inbox_check", [:]) }
     }
 
     private func reportFocus(_ active: Bool) {

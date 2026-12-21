@@ -54,7 +54,7 @@ def test_launch_round_trip(env):
     one, two = make("one"), make("two")
     conn = db.connect()
     assert db.get_launch(conn, one.key) == db.Launch.empty()
-    launch = db.Launch("auto", {"AWS_PROFILE": "readonly-bot"}, ["Bash(mail send *)"], [], False, None)
+    launch = db.Launch("auto", {"AWS_PROFILE": "readonly-bot"}, ["Bash(mail send *)"], [], False, None, None, False)
     db.set_launch(conn, one.key, launch)
     assert db.get_launch(conn, one.key) == launch
     db.add_external_id(conn, one.key, EXTERNAL_ID)
@@ -86,7 +86,7 @@ def test_deny_tools_are_written_to_settings(env):
 
     ws = make("deny")
     conn = db.connect()
-    db.set_launch(conn, ws.key, db.Launch(None, {}, ["mcp__crm__update_record"], [], False, None))
+    db.set_launch(conn, ws.key, db.Launch(None, {}, ["mcp__crm__update_record"], [], False, None, None, False))
     ws_mod.regenerate(conn, ws)
     deny = json.loads((ws.path / ".claude" / "settings.json").read_text())["permissions"]["deny"]
     assert "EnterWorktree" in deny
@@ -98,7 +98,7 @@ def test_ask_tools_are_written_to_settings(env):
 
     ws = make("ask")
     conn = db.connect()
-    db.set_launch(conn, ws.key, db.Launch(None, {}, [], ["Bash(gh pr merge *)"], False, None))
+    db.set_launch(conn, ws.key, db.Launch(None, {}, [], ["Bash(gh pr merge *)"], False, None, None, False))
     ws_mod.regenerate(conn, ws)
     permissions = json.loads((ws.path / ".claude" / "settings.json").read_text())["permissions"]
     assert permissions["ask"] == ["Bash(gh pr merge *)"]
@@ -109,14 +109,14 @@ def test_ask_tools_are_written_to_settings(env):
 def test_no_ask_key_without_ask_tools(env):
     ws = make("no ask")
     conn = db.connect()
-    db.set_launch(conn, ws.key, db.Launch(None, {}, ["Bash(rm *)"], [], False, None))
+    db.set_launch(conn, ws.key, db.Launch(None, {}, ["Bash(rm *)"], [], False, None, None, False))
     ws_mod.regenerate(conn, ws)
     assert "ask" not in json.loads((ws.path / ".claude" / "settings.json").read_text())["permissions"]
 
 
 def test_launch_stored_before_ask_tools_reads_with_no_ask_rules():
     stored = '{"permission_mode": "auto", "env": {}, "deny_tools": ["Bash(rm *)"]}'
-    assert db.Launch.from_json(stored) == db.Launch("auto", {}, ["Bash(rm *)"], [], False, None)
+    assert db.Launch.from_json(stored) == db.Launch("auto", {}, ["Bash(rm *)"], [], False, None, None, False)
 
 
 def test_ask_tool_option_is_stored(env):
@@ -138,7 +138,7 @@ def test_launch_settings_survive_resume(env, monkeypatch):
 
     ws = make("resumed")
     conn = db.connect()
-    db.set_launch(conn, ws.key, db.Launch("auto", {"AWS_PROFILE": "readonly-bot"}, [], [], False, None))
+    db.set_launch(conn, ws.key, db.Launch("auto", {"AWS_PROFILE": "readonly-bot"}, [], [], False, None, None, False))
     started = []
     monkeypatch.setattr(ws_mod, "session_alive", lambda _ws: False)
     monkeypatch.setattr(ws_mod, "_check_session_tools", lambda: None)
@@ -291,7 +291,8 @@ def test_task_file_needs_name(env, tmp_path):
 
 
 def test_launch_settings_are_stored(env):
-    launch = db.Launch("auto", {"AWS_PROFILE": "bot"}, ["Bash(rm *)"], ["Bash(gh pr merge *)"], False, None)
+    launch = db.Launch("auto", {"AWS_PROFILE": "bot"}, ["Bash(rm *)"], ["Bash(gh pr merge *)"], False, None, None,
+                       False)
     ws = ws_mod.new(launch=False, name="with launch", launch_settings=launch)
     assert db.get_launch(db.connect(), ws.key) == launch
 
@@ -327,7 +328,8 @@ def test_repeat_call_for_a_held_id_needs_no_session_tools(env, monkeypatch):
 def test_failed_create_after_extra_row_rolls_back(env):
     with pytest.raises(ws_mod.WorkstreamError):
         ws_mod.new(launch=False, name="bad branch", external_id="acme:z",
-                   launch_settings=db.Launch("auto", {}, [], [], False, None), repo_queries=["web@no-such-branch"])
+                   launch_settings=db.Launch("auto", {}, [], [], False, None, None, False),
+                   repo_queries=["web@no-such-branch"])
     conn = db.connect()
     assert db.find_by_external_id(conn, "acme:z") is None
     assert db.list_workstreams(conn) == []
@@ -431,7 +433,7 @@ def test_ls_json_has_external_id(env, monkeypatch):
     runner, ws, _ = _find_setup(env)
     from agentmgr import cli
 
-    launch = db.Launch("plan", {"AWS_PROFILE": "bot"}, ["Bash(x)"], ["Bash(y)"], False, None)
+    launch = db.Launch("plan", {"AWS_PROFILE": "bot"}, ["Bash(x)"], ["Bash(y)"], False, None, None, False)
     ws_mod.new(launch=False, name="no ids", launch_settings=launch)
     ws_mod.set_(ws.key, external_id="linear:ACME-4")
     rows = {r["key"]: r for r in json.loads(runner.invoke(cli.app, ["ls", "--json"]).stdout)}
@@ -440,7 +442,7 @@ def test_ls_json_has_external_id(env, monkeypatch):
     assert rows["WS-2"]["external_ids"] == []
     assert rows["WS-2"]["launch"] == {"permission_mode": "plan", "env": {"AWS_PROFILE": "bot"},
                                       "deny_tools": ["Bash(x)"], "ask_tools": ["Bash(y)"],
-                                      "asks_until_takeover": False}
+                                      "asks_until_takeover": False, "issue": None, "away": False}
     assert "external_id" not in rows["WS-1"]
 
 
@@ -648,7 +650,7 @@ def test_permission_mode_is_checked_before_anything_is_made(env):
     assert bad.exit_code == 2 and "acceptEdits" in bad.output
     assert db.list_workstreams(db.connect()) == []
     with pytest.raises(ws_mod.WorkstreamError, match="not one of"):
-        ws_mod.new(launch=False, name="a b", launch_settings=db.Launch("yolo", {}, [], [], False, None))
+        ws_mod.new(launch=False, name="a b", launch_settings=db.Launch("yolo", {}, [], [], False, None, None, False))
     assert db.list_workstreams(db.connect()) == [] and not env.workstreams.exists()
     for mode in ws_mod.PERMISSION_MODES:
         made = runner.invoke(cli.app, ["new", "--name", f"mode {mode.lower()}", "--permission-mode", mode,
@@ -662,12 +664,14 @@ def test_launch_settings_are_shown_and_can_be_cleared(env):
 
     from agentmgr import cli
 
-    launch = db.Launch("auto", {"AWS_PROFILE": "bot"}, ["Bash(rm *)"], ["Bash(gh pr merge *)"], False, None)
+    launch = db.Launch("auto", {"AWS_PROFILE": "bot"}, ["Bash(rm *)"], ["Bash(gh pr merge *)"], False, None, None,
+                       False)
     ws = ws_mod.new(launch=False, name="with launch", external_id="acme:l", launch_settings=launch)
     runner = CliRunner()
     found = json.loads(runner.invoke(cli.app, ["find", "--external-id", "acme:l", "--json"]).stdout)
     assert found["launch"] == {"permission_mode": "auto", "env": {"AWS_PROFILE": "bot"}, "deny_tools": ["Bash(rm *)"],
-                               "ask_tools": ["Bash(gh pr merge *)"], "asks_until_takeover": False}
+                               "ask_tools": ["Bash(gh pr merge *)"], "asks_until_takeover": False, "issue": None,
+                               "away": False}
     settings = ws.path / ".claude" / "settings.json"
     assert "Bash(rm *)" in json.loads(settings.read_text())["permissions"]["deny"]
     assert json.loads(settings.read_text())["permissions"]["ask"] == ["Bash(gh pr merge *)"]
@@ -683,7 +687,8 @@ def test_launch_settings_are_shown_and_can_be_cleared(env):
 
 
 def test_clear_launch_on_an_archived_workstream(env):
-    ws = ws_mod.new(launch=False, name="with launch", launch_settings=db.Launch("auto", {}, [], [], False, None))
+    ws = ws_mod.new(launch=False, name="with launch",
+                    launch_settings=db.Launch("auto", {}, [], [], False, None, None, False))
     ws_mod.archive(ws.key)
     ws_mod.set_(ws.key, clear_launch=True)
     assert db.get_launch(db.connect(), ws.key) == db.Launch.empty()
@@ -757,7 +762,8 @@ ASKS = ["Bash(gh pr merge *)", "Bash(* AWS_PROFILE=admin *)"]
 
 def _until_takeover(name, task="eng-agent opened this workstream. Start now."):
     return ws_mod.new(launch=False, name=name, task=task,
-                      launch_settings=db.Launch("auto", {"AWS_PROFILE": "bot"}, ["Bash(rm *)"], ASKS, True, None))
+                      launch_settings=db.Launch("auto", {"AWS_PROFILE": "bot"}, ["Bash(rm *)"], ASKS, True, None,
+                                                None, False))
 
 
 def _settings(ws) -> dict:
@@ -791,7 +797,7 @@ def test_the_users_first_prompt_drops_the_asks_and_keeps_the_rest(env, monkeypat
     assert "ask" not in permissions
     assert "Bash(rm *)" in permissions["deny"] and "EnterWorktree" in permissions["deny"]
     launch = db.get_launch(db.connect(), ws.key)
-    assert launch == db.Launch("auto", {"AWS_PROFILE": "bot"}, ["Bash(rm *)"], [], False, None)
+    assert launch == db.Launch("auto", {"AWS_PROFILE": "bot"}, ["Bash(rm *)"], [], False, None, None, False)
     assert ws_mod.claude_command(ws, resume=True)[ws_mod.claude_command(ws, resume=True).index("--permission-mode")
                                                   + 1] == "auto"
     ws_mod.regenerate(db.connect(), ws)
@@ -803,14 +809,14 @@ def test_task_file_start_prompt_is_not_a_takeover(env, monkeypatch, capsys, tmp_
     brief = tmp_path / "brief.md"
     brief.write_text("## Goal\nfix it\n")
     ws = ws_mod.new(launch=False, name="task file", task_file=brief,
-                    launch_settings=db.Launch("auto", {}, [], ASKS, True, None))
+                    launch_settings=db.Launch("auto", {}, [], ASKS, True, None, None, False))
     _prompt(monkeypatch, capsys, ws, ws_mod.TASK_FILE_PROMPT)
     assert _settings(ws)["ask"] == ASKS
 
 
 def test_without_the_option_asks_stay_after_the_user_prompts(env, monkeypatch, capsys):
     ws = ws_mod.new(launch=False, name="asks stay", task="start",
-                    launch_settings=db.Launch("auto", {}, [], ASKS, False, None))
+                    launch_settings=db.Launch("auto", {}, [], ASKS, False, None, None, False))
     assert _prompt(monkeypatch, capsys, ws, "ok") == {}
     assert _settings(ws)["ask"] == ASKS
     assert db.get_launch(db.connect(), ws.key).ask_tools == ASKS
@@ -824,7 +830,7 @@ def test_asks_until_takeover_needs_ask_tools(env):
     bad = CliRunner().invoke(cli.app, ["new", "--name", "no asks", "--asks-until-takeover", "--no-launch"])
     assert bad.exit_code != 0 and "--asks-until-takeover needs at least one --ask-tool" in bad.output
     with pytest.raises(ws_mod.WorkstreamError):
-        ws_mod.new(launch=False, name="no asks", launch_settings=db.Launch("auto", {}, [], [], True, None))
+        ws_mod.new(launch=False, name="no asks", launch_settings=db.Launch("auto", {}, [], [], True, None, None, False))
 
 
 def test_asks_until_takeover_option_is_stored_and_shown(env):
@@ -844,7 +850,7 @@ def test_asks_until_takeover_option_is_stored_and_shown(env):
 
 def test_launch_stored_before_takeover_reads_as_asks_that_stay():
     stored = '{"permission_mode": "auto", "env": {}, "deny_tools": [], "ask_tools": ["Bash(y)"]}'
-    assert db.Launch.from_json(stored) == db.Launch("auto", {}, [], ["Bash(y)"], False, None)
+    assert db.Launch.from_json(stored) == db.Launch("auto", {}, [], ["Bash(y)"], False, None, None, False)
 
 
 def test_a_failed_takeover_is_tried_again_on_the_next_prompt(env, monkeypatch, capsys):

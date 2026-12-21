@@ -129,7 +129,7 @@ def new(
     launch_settings = None
     if permission_mode or env or deny_tool or ask_tool:
         launch_settings = svc.db.Launch(permission_mode, _run(svc.parse_env, env or []), deny_tool or [],
-                                        ask_tool or [], asks_until_takeover, None)
+                                        ask_tool or [], asks_until_takeover, None, None, False)
     if adopt:
         ws = _run(svc.new, ticket=ticket, name=name, task=task, launch=False)
         typer.echo(f"created {ws.key} in {ws.folder}")
@@ -189,6 +189,27 @@ def set_cmd(
     typer.echo(f"{ws.key}: {' '.join(shown)}")
     for n in notes:
         typer.echo(f"note: {n}")
+
+
+@app.command()
+def comment(
+    key: str,
+    body: Annotated[str | None, typer.Option("--body", "-b", help="The comment text")] = None,
+    body_file: Annotated[Path | None, typer.Option(
+        "--body-file", "-F", help="Read the comment text from this file, or - for standard input")] = None,
+) -> None:
+    """Comment on the GitHub issue that started this workstream (its first `github:` external id)."""
+    if (body is None) == (body_file is None):
+        _fail("give exactly one of --body and --body-file")
+    if body is None:
+        try:
+            text = sys.stdin.read() if str(body_file) == "-" else body_file.read_text()  # type: ignore[union-attr]
+        except OSError as e:
+            _fail(f"cannot read {body_file}: {e}")
+    else:
+        text = body
+    url = _run(_service().comment, key, text)
+    typer.echo(url or "commented")
 
 
 @app.command()
@@ -451,6 +472,17 @@ def doctor() -> None:
         typer.echo("Plugins")
         for problem in problems:
             typer.secho(f"! {problem}", fg="yellow")
+    from .config import load_github_inbox
+
+    inbox_settings, inbox_problems = load_github_inbox()
+    for problem in inbox_problems:  # an enabled inbox with a bad value is switched off, so these show regardless
+        typer.secho(f"! github_inbox: {problem}", fg="yellow")
+    if inbox_settings.enabled:
+        if not shutil.which("gh"):
+            typer.secho("! gh is not installed; the GitHub inbox needs it", fg="yellow")
+        elif subprocess.run(["gh", "auth", "status", "--hostname", "github.com"],
+                            capture_output=True).returncode != 0:
+            typer.secho("! gh is not logged in to github.com", fg="yellow")
     if not ok:
         raise typer.Exit(1)
 
@@ -525,6 +557,44 @@ def next_(
         tmux.run("display-message", *(["-c", client] if client else []), "nothing needs you", check=False)
         return
     tmux.switch_client(candidates[0].key, client)
+
+
+inbox_app = typer.Typer(help="Start workstreams from GitHub issues.", no_args_is_help=True,
+                        context_settings={"help_option_names": ["-h", "--help"]})
+app.add_typer(inbox_app, name="inbox")
+
+
+@inbox_app.command("check")
+def inbox_check(
+    as_json: Annotated[bool, typer.Option("--json", help="Print the outcomes as a JSON list.")] = False,
+) -> None:
+    """One pass over your GitHub issues: start a workstream for each new one you wrote, are assigned and labelled."""
+    import dataclasses
+    import json
+
+    from . import inbox_github
+    from .config import load_github_inbox
+
+    settings, problems = load_github_inbox()
+    if problems:
+        typer.echo("GitHub inbox is not set up correctly; run wm doctor")
+        return
+    if not settings.active:
+        typer.echo("GitHub inbox is off")
+        return
+    try:
+        outcomes = inbox_github.check(settings)
+    except inbox_github.Busy:
+        typer.echo("another check is running")
+        return
+    except inbox_github.GhError as e:
+        typer.secho(str(e), fg="red", err=True)
+        raise typer.Exit(1) from None
+    if as_json:
+        typer.echo(json.dumps([dataclasses.asdict(o) for o in outcomes], indent=2))
+        return
+    for o in outcomes:
+        typer.echo(f"{o.kind} {o.url} {o.key or '-'} {o.detail}")
 
 
 plugins_app = typer.Typer(

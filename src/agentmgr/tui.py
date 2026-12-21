@@ -13,8 +13,8 @@ from textual.screen import ModalScreen
 from textual.suggester import SuggestFromList
 from textual.widgets import DataTable, Footer, Input, Label, LoadingIndicator, Static
 
-from . import db, fetcher, gh, tmux, view, workstream
-from .config import get_config
+from . import db, fetcher, gh, inbox_github, tmux, view, workstream
+from .config import get_config, load_github_inbox
 from .repos import discover
 
 ICON = {db.NEEDS_YOU: "⚠", db.WORKING: "●", db.YOUR_TURN: "◐", db.STOPPED: "○", db.ARCHIVED: "·"}
@@ -114,6 +114,8 @@ class Dashboard(App):
         super().__init__()
         self.rows: list[view.Row] = []
         self.last_pr_refresh = 0.0
+        self.last_inbox_pass = 0.0
+        self.inbox_noticed: set[tuple[str, str]] = set()  # (url, detail) shown once for the dashboard's life
         self.show_archived = False
 
     def compose(self) -> ComposeResult:
@@ -128,6 +130,7 @@ class Dashboard(App):
         self.fetch_bases()
         self.set_interval(2, self.reload)
         self.set_interval(30, self.fetch_bases)  # each repo is actually fetched at most every 5 minutes
+        self.set_interval(30, self.inbox_tick)
 
     # ------------------------------------------------------------------ data
 
@@ -147,6 +150,30 @@ class Dashboard(App):
         failed = [p for p, e in errors.items() if e]
         if failed:
             self.call_from_thread(self.notify, f"could not fetch: {', '.join(failed)}", severity="warning")
+
+    @work(thread=True, exclusive=True, group="inbox")
+    def inbox_tick(self) -> None:
+        """A GitHub inbox pass, when the feature is on and its interval has passed; the lock keeps it clear of the
+        app-server's own pass."""
+        settings, _ = load_github_inbox()
+        if not settings.active or time.time() - self.last_inbox_pass < settings.interval_seconds:
+            return
+        self.last_inbox_pass = time.time()
+        try:
+            outcomes = inbox_github.check(settings)
+        except inbox_github.Busy:
+            return
+        except inbox_github.GhError as e:
+            self.inbox_warn("GitHub inbox", str(e))
+            return
+        for o in outcomes:
+            if o.kind in ("failed", "ignored"):
+                self.inbox_warn(o.url, o.detail)
+
+    def inbox_warn(self, url: str, detail: str) -> None:
+        if (url, detail) not in self.inbox_noticed:
+            self.inbox_noticed.add((url, detail))
+            self.call_from_thread(self.notify, f"{url}: {detail}", severity="warning")
 
     def refresh_prs(self) -> None:
         conn = db.connect()

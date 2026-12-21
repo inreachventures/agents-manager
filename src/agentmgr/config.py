@@ -124,6 +124,131 @@ def _save_keys(values: dict[str, str]) -> None:
         get_config.cache_clear()
 
 
+_INBOX_TABLE = "github_inbox"
+_MIN_INBOX_INTERVAL = 30
+_MAX_LABEL = 50
+
+
+@dataclass(frozen=True)
+class GithubInbox:
+    """The `[github_inbox]` settings: which GitHub issues may start a workstream on this machine."""
+
+    enabled: bool
+    label: str | None
+    env: dict[str, str]
+    interval_seconds: int
+
+    @property
+    def active(self) -> bool:
+        return self.enabled and self.label is not None
+
+
+RESERVED_ENV_PREFIX = "AGENTMGR_"  # wm's own settings: AGENTMGR_HOME in a session would point its hooks at another DB
+
+
+def reserved_env_key(key: str) -> bool:
+    """A session environment key wm sets itself, which `--env` and the inbox's `env` may not override."""
+    return key == "PATH" or key.startswith(RESERVED_ENV_PREFIX)
+
+
+def _label_problem(label: str) -> str | None:
+    if not label or label != label.strip():
+        return "label must be non-empty, without leading or trailing whitespace"
+    if "," in label or "\n" in label:
+        return "label must not contain a comma or newline"
+    if len(label) > _MAX_LABEL:
+        return f"label must be at most {_MAX_LABEL} characters"
+    return None
+
+
+def load_github_inbox() -> tuple[GithubInbox, list[str]]:
+    """Read `[github_inbox]` from config.toml afresh (not via the cached config) and report what is wrong with it.
+
+    Any problem switches the inbox off: a half-understood setting must never start workstreams.
+    """
+    cfg_file = _expand(os.environ.get("AGENTMGR_HOME", "~/.agents-manager")) / "config.toml"
+    try:
+        data = tomllib.loads(cfg_file.read_text()) if cfg_file.exists() else {}
+    except (tomllib.TOMLDecodeError, OSError) as e:
+        data = {}
+        problems = [f"config.toml is unreadable: {e}"]
+    else:
+        problems = []
+    table = data.get(_INBOX_TABLE, {})
+    if not isinstance(table, dict):
+        problems.append(f"[{_INBOX_TABLE}] must be a table")
+        table = {}
+    enabled = table.get("enabled", False)
+    label = table.get("label")
+    env = table.get("env", {})
+    interval = table.get("interval_seconds", 120)
+    if not isinstance(enabled, bool):
+        problems.append("enabled must be true or false")
+        enabled = False
+    if label is not None:
+        if not isinstance(label, str):
+            problems.append("label must be a string")
+            label = None
+        elif bad := _label_problem(label):
+            problems.append(bad)
+            label = None
+    if enabled and label is None and not any(p.startswith("label") for p in problems):
+        problems.append("enabled needs a label")
+    if not isinstance(env, dict) or not all(isinstance(v, str) for v in env.values()):
+        problems.append("env must be a table of strings")
+        env = {}
+    for key in [k for k in env if reserved_env_key(k)]:
+        problems.append(f"env {key} is set by wm and can't be overridden")
+        del env[key]
+    if isinstance(interval, bool) or not isinstance(interval, int) or interval < _MIN_INBOX_INTERVAL:
+        problems.append(f"interval_seconds must be a whole number of at least {_MIN_INBOX_INTERVAL}")
+        interval = 120
+    inbox = GithubInbox(enabled=enabled and not problems, label=label, env=dict(env), interval_seconds=interval)
+    return inbox, problems
+
+
+def save_github_inbox(enabled: bool, label: str | None) -> None:
+    """Write `enabled` and `label` inside `[github_inbox]`, leaving the rest of config.toml (comments too) as it is."""
+    if label is not None and (bad := _label_problem(label)):
+        raise ValueError(bad)
+    if enabled and label is None:
+        raise ValueError("cannot enable the inbox without a label")
+    values = {"enabled": json.dumps(enabled)}
+    if label is not None:
+        values["label"] = json.dumps(label)
+    with _save_lock:
+        cfg = get_config()
+        text = cfg.config_file.read_text() if cfg.config_file.exists() else ""
+        lines = text.splitlines()
+        header = re.compile(rf"\s*\[\s*{_INBOX_TABLE}\s*\]\s*(#.*)?$")
+        start = next((i for i, line in enumerate(lines) if header.match(line)), None)
+        if start is None:
+            table = [f"[{_INBOX_TABLE}]"] + [f"{k} = {v}" for k, v in values.items()]
+            new_lines = lines + ([""] if lines else []) + table
+        else:
+            end = next((i for i in range(start + 1, len(lines)) if re.match(r"\s*\[", lines[i])), len(lines))
+            body, done = [], set()
+            for line in lines[start + 1:end]:
+                m = re.match(r"\s*(\w+)\s*=", line)
+                if m and m.group(1) in values:
+                    if m.group(1) not in done:
+                        body.append(f"{m.group(1)} = {values[m.group(1)]}")
+                        done.add(m.group(1))
+                elif m and m.group(1) == "label" and label is None:
+                    continue  # saving without a label clears the old one
+                else:
+                    body.append(line)
+            while body and not body[-1].strip():  # keep new keys next to the others, not after a blank gap
+                body.pop()
+            body += [f"{k} = {v}" for k, v in values.items() if k not in done]
+            blank_after = [""] if end < len(lines) else []
+            new_lines = lines[:start + 1] + body + blank_after + lines[end:]
+        new = "\n".join(new_lines) + "\n"
+        tomllib.loads(new)  # never write a file wm can't read back
+        cfg.config_file.write_text(new)
+        get_config.cache_clear()
+
+
 @lru_cache(maxsize=1)
 def get_config() -> Config:
     cfg = load_config()

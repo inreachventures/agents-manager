@@ -57,6 +57,8 @@ The dashboard and Claude both use these; `wm <command> --help` explains each.
 |---|---|
 | `wm new` | Create a workstream. With no arguments you land in Claude and describe the task |
 | `wm set` | Set a workstream's 3-word name and ticket id, add or remove external ids, clear launch settings |
+| `wm comment` | Comment on the GitHub issue the inbox started a workstream from: `--body TEXT` or `--body-file PATH` (`-` for stdin); see [GitHub inbox](#github-inbox) |
+| `wm inbox check` | One pass over your GitHub issues, starting a workstream for each that qualifies; see [GitHub inbox](#github-inbox) |
 | `wm find` | Print the workstream holding an external id, or working on a repo's branch |
 | `wm add-repo` | Attach a repo: creates the worktree and branch inside the workstream folder |
 | `wm remove-repo` | Detach a repo, only if it has no uncommitted changes or commits of its own (unless `--force`) |
@@ -146,7 +148,8 @@ object:
 {"key": "WS-4", "archived": false, "folder": "/Users/you/workstreams/WS-4",
  "external_ids": ["acme-alerts:queue-stuck@2026-12-07", "github:acme/web#12"],
  "launch": {"permission_mode": "auto", "env": {"AWS_PROFILE": "acme-readonly"}, "deny_tools": ["Bash(rm *)"],
-            "ask_tools": ["Bash(gh pr merge *)"], "asks_until_takeover": false}}
+            "ask_tools": ["Bash(gh pr merge *)"], "asks_until_takeover": false, "issue": null,
+            "away": false}}
 ```
 
 `external_ids` lists the ids in the order they were added, and is empty when there are none.
@@ -171,6 +174,129 @@ only place `wm` prints stored `--env` values.
 | `wm new` | created, or an existing workstream was reported | invalid options or a failure | usage error, including an unknown `--permission-mode` |
 | `wm find` | found | nothing found (no output on stdout or stderr) | invalid options, a repo not matched or ambiguous, or any other error |
 | `wm set` | set | the id is held by another workstream, or invalid input | usage error |
+| `wm inbox check` | the pass ran, or the inbox is off, not set up correctly, or busy with another pass | `gh` can't identify the user, or the search fails | usage error |
+| `wm comment` | posted | no such workstream, it was not started from a GitHub issue, not exactly one of `--body` and `--body-file`, an unreadable body file, or `gh` failed | usage error |
 
 A usage error is one the command line parser catches before `wm` runs: an unknown option or an
 option missing its value. Every command exits 2 on one.
+
+## GitHub inbox
+
+`wm` can start a workstream from a GitHub issue, so you can ask for work from your phone and find a session already
+at work when you get back. It is off until you turn it on, needs no credentials beyond a logged-in `gh`, and only
+ever acts on issues that are wholly yours.
+
+### Turn it on
+
+In the app, Settings → wm → "Start workstreams from GitHub issues", or in `~/.agents-manager/config.toml`:
+
+```toml
+[github_inbox]
+enabled = true
+label = "ws-alice"                        # your own label; there is no default
+env = { AWS_PROFILE = "readonly" }        # the session's environment, as `wm new --env`; not for secrets
+interval_seconds = 120                    # how often the app checks; at least 30
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | Turns the feature on. |
+| `label` | none | Your label. Required: `enabled = true` without one does nothing, and `wm doctor` says so. |
+| `env` | `{}` | Passed as `--env`, with the same rule: `PATH` and `AGENTMGR_*` keys are refused, since `wm` sets them. |
+| `interval_seconds` | `120` | Time between checks while the app (or the dashboard) is running. |
+
+A malformed value switches the inbox off until it is fixed; `wm doctor` reports it. It never guesses.
+
+Create the label in every repo you want to use it in. The issue's repo must be one `wm` already knows (under a code
+root or in `repos`, with a GitHub `origin`). `wm` never clones or touches any other repo.
+
+### What counts as a request
+
+An open issue is used only if all five hold:
+
+1. you opened it,
+2. it is assigned to you,
+3. it carries your own label,
+4. you were the one who added that label, and
+5. nobody but you has ever edited its title or body.
+
+The checks use the `gh` user, they run on every issue, and nothing relaxes them: not a public repo, not a shared one
+where others can label or assign, not a setting. An issue that fails one is left alone, with no comment and no label
+change; the app shows a notice saying why. If GitHub has more edits or events than one query returns, the issue is
+rejected rather than guessed about.
+
+The task is the issue's title and body. Its comments are not read.
+
+### `wm inbox check`
+
+One pass: finds the issues that qualify and starts a workstream for each, at most 5 per pass, oldest first.
+It prints one line per issue (`created`, `existing`, `skipped`, `failed` and so on); `--json` prints them as a list.
+It says so and does nothing when the feature is off, or when the settings have a problem (run `wm doctor` to see
+it). It exits 1 when `gh` can't identify the user or the search fails. Only one pass
+runs at a time on a machine. The app runs the same pass every `interval_seconds`, at launch and on wake, and the
+terminal dashboard runs it on the same timer while it is open.
+
+`wm` claims an issue by removing your label, then creates the workstream, so two machines signed in as you cannot
+both start it. It then leaves one comment on the issue:
+
+| Outcome | Comment |
+|---|---|
+| Created | `Started WS-146 (<name>).` |
+| Already in a workstream, including one you opened by hand | `Already in WS-88 (<name>).` |
+| Repo not known to `wm` | `Skipped: <owner>/<repo> is not one of the repos wm knows on this machine. Add it under a code root and put the label back.` |
+
+Comments never name the machine: on a public repo that would publish it. The local notification says what happened.
+
+If creating the workstream fails, the label goes back and the next pass retries. The app shows each distinct failure
+once per run; `wm inbox check` prints it every time.
+
+### What the session does before you arrive
+
+The session starts in Claude Code's `manual` permission mode and begins work at once. In that mode it can read
+anything and run read-only commands, but any other tool call needs a permission prompt answered. `wm`
+pre-approves only:
+
+- editing files inside the workstream's repo folders (Claude Code still refuses `.git` and its own `.claude/`
+  settings), and TASK.md;
+- `git -C <repo folder> status`, `git -C <repo folder> diff` and `git -C <repo folder> log --oneline`, exactly as
+  written: manual mode asks before any other git command or option run from the workstream folder, read-only ones
+  included (`git log --output=<file>` writes a file);
+- `wm comment KEY`, to post on the issue that started it;
+- `wm set KEY` and `wm add-repo KEY`, as in every workstream.
+
+Everything else needs your approval: running tests, any command that changes something, commits, pushes, PRs, `gh`
+writes and every MCP tool. Because the session can only do what is pre-approved, a command it writes some other way
+(`bash -c`, a script, a pipe into `sh`) needs approval too.
+
+Until you arrive, `wm` declines those prompts (through Claude Code's `PermissionRequest` hook) instead of leaving the
+session stuck on one, and tells the session to note the step as waiting and carry on. Its TASK.md tells it to get as
+far as it can: read the issue and the code, write real "Done when" criteria, plan, make the change as file edits, list
+what is waiting, and finally post a short summary on the issue. Your first message to the session ends the
+declining; from then on it asks you, so tell it to go ahead and approve the prompts, or switch it to another mode
+(Shift+Tab) once you have read what it did. `wm resume` starts it in `manual` again. If the hook ever fails, the
+session shows the prompt and waits, so nothing runs without you either way.
+
+The session comments on its issue only with `wm comment KEY --body TEXT` (or `--body-file PATH`, `-` for standard
+input). It posts to the issue the workstream was started from, as `wm` recorded it then, never to a target from the
+command line or the external ids, so it cannot comment elsewhere. `wm comment` fails on a workstream the inbox
+didn't start.
+
+### Limits
+
+- What waits for you is Claude Code's `manual` mode, not a sandbox. If you approve a command, it runs with your
+  access, edited files included (a test run executes whatever the session wrote).
+- The session can read any file your account can and can post on its issue without asking. Instructions planted in
+  something it reads could have it paste a file's contents into a comment, which is public on a public repo.
+- A collaborator with write access to a repo could rename a label you once added to one of your issues into your
+  inbox label. The issue's content is still yours, but the timing of the start isn't.
+- Anything that acts on GitHub as you (an app you authorised, a token) counts as you.
+- A workstream that fails to start is retried every interval. The app reports it once per run.
+- GitHub.com only, issues only, and only through `gh`. Nothing calls into your machine; it asks GitHub.
+- If the Mac is shut or asleep, the issue waits on GitHub and is picked up on wake.
+- Each pass looks at no more than the 50 oldest open issues that you opened, assigned to you and gave your label.
+  Newer ones wait until older ones are claimed or lose the label, and an issue left alone for failing a check keeps
+  its place among the 50 until you remove the label.
+
+`wm doctor` checks that `gh` is installed and logged in to github.com and that the config values are valid.
+It pairs well with two other Settings: Remote Control, to follow and steer the session from the Claude app, and
+"Open Workstreams at login", so the inbox is checked after a reboot without opening the app.

@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import shlex
 import shutil
 import sys
@@ -14,7 +15,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import claudetrust, db, gitops, naming, plugins, repos, templates, tmux
-from .config import Config, get_config
+from .config import Config, get_config, reserved_env_key
 
 
 class WorkstreamError(RuntimeError):
@@ -227,9 +228,9 @@ def new(ticket: str | None = None, name: str | None = None, repo_queries: list[s
 
     task_text = _read_task_file(task_file) if task_file else None
     start_prompt = task or (TASK_FILE_PROMPT if task_file else None)
-    if launch_settings and launch_settings.asks_until_takeover:
-        if not launch_settings.ask_tools:
-            raise WorkstreamError("--asks-until-takeover needs at least one --ask-tool")
+    if launch_settings and launch_settings.asks_until_takeover and not launch_settings.ask_tools:
+        raise WorkstreamError("--asks-until-takeover needs at least one --ask-tool")
+    if launch_settings and (launch_settings.asks_until_takeover or launch_settings.away):
         launch_settings = replace(launch_settings, start_prompt=start_prompt)
     if launch:
         _check_session_tools()  # before anything is made for a session that can't start
@@ -354,25 +355,57 @@ TAKEN_OVER_NOTE = ("[wm] The user has joined this session, so the ask rules the 
                    "(`permissions.ask` in .claude/settings.json) are gone. Work with the user as in any workstream.")
 
 
-def take_over(conn, ws: db.Workstream, prompt: str) -> bool:
-    """The user typed a prompt into the session. If its ask rules last only until takeover and this is not the prompt
-    wm started the session with, the user has taken over: drop the ask rules, from settings.json now and from every
-    later regeneration. True when that happened."""
+ARRIVED_NOTE = ("[wm] The user has joined this session. Steps that were declined while they were away will now ask "
+                "them for approval when you run them.")
+
+
+def take_over(conn, ws: db.Workstream, prompt: str) -> str | None:
+    """The user typed a prompt into the session. If its ask rules last only until takeover, or it was started while the
+    user was away, and this is not the prompt wm started the session with, the user has taken over: drop the ask rules
+    (from settings.json now and from every later regeneration) and stop declining permission prompts. Returns the note
+    for Claude when that happened."""
     launch = db.get_launch(conn, ws.key)
-    if not launch.asks_until_takeover:
-        return False
+    if not (launch.asks_until_takeover or launch.away):
+        return None
     if launch.start_prompt is not None and prompt.strip() == launch.start_prompt.strip():
-        return False
-    db.set_launch(conn, ws.key, replace(launch, ask_tools=[], asks_until_takeover=False, start_prompt=None))
+        return None
+    if not launch.asks_until_takeover:
+        db.set_launch(conn, ws.key, replace(launch, away=False, start_prompt=None))
+        return ARRIVED_NOTE
+    db.set_launch(conn, ws.key, replace(launch, ask_tools=[], asks_until_takeover=False, away=False,
+                                        start_prompt=None))
     try:
         regenerate(conn, ws)
     except BaseException:
         db.set_launch(conn, ws.key, launch)  # settings.json still asks: the next prompt tries again
         raise
-    return True
+    return TAKEN_OVER_NOTE
 
 
 # ---------------------------------------------------------------------------- set
+
+
+_ISSUE = re.compile(r"^([\w.-]+/[\w.-]+)#(\d+)$")
+
+
+def comment(key: str, body: str) -> str:
+    """Post `body` on the GitHub issue the inbox started the workstream from, as recorded in its launch settings.
+    The target comes from there and never from the caller or the external ids, which `wm set` can change. Returns
+    what `gh` printed (the comment's URL)."""
+    from . import gh
+
+    if not body.strip():
+        raise WorkstreamError("the comment is empty")
+    conn = _conn()
+    ws = require(conn, key)
+    issue = db.get_launch(conn, ws.key).issue
+    m = _ISSUE.match(issue or "")
+    if m is None:
+        raise WorkstreamError(f"workstream {ws.key} was not started from a GitHub issue")
+    proc = gh.run(["issue", "comment", m[2], "--repo", m[1], "--body-file", "-"], stdin=body)
+    if proc.returncode != 0:
+        raise WorkstreamError(f"gh could not comment on {issue}: {(proc.stderr or proc.stdout).strip()}")
+    return proc.stdout.strip()
 
 
 def set_(key: str, name: str | None = None, ticket: str | None = None, external_id: str | None = None,
@@ -694,11 +727,13 @@ def claude_command(ws: db.Workstream, *, resume: bool, initial_prompt: str | Non
     cmd = [cfg.claude_cmd]
     cmd += ["--resume", ws.session_id] if resume else ["--session-id", ws.session_id]
     cmd += ["--name", ws.label]
+    launch = db.get_launch(_conn(), ws.key)
     extra = plugins.allowed_tools(ws, db.list_repos(_conn(), ws.key))
-    cmd += ["--allowedTools", ",".join(templates.allowed_tools(ws, cfg.memory_dir, extra))]
+    repo_folders = [Path(r.worktree_path).name for r in db.list_repos(_conn(), ws.key)]
+    cmd += ["--allowedTools", ",".join(templates.allowed_tools(ws, cfg.memory_dir, extra, launch.issue, repo_folders))]
     # one memory for all workstreams (the default is per folder, so per workstream)
     cmd += ["--settings", json.dumps({"autoMemoryDirectory": str(cfg.memory_dir)})]
-    if mode := db.get_launch(_conn(), ws.key).permission_mode:
+    if mode := launch.permission_mode:
         cmd += ["--permission-mode", mode]
     if cfg.remote_control:
         cmd.append(f"--remote-control={ws.label}")  # one argument: a bare flag would take the prompt below as its name
@@ -707,16 +742,13 @@ def claude_command(ws: db.Workstream, *, resume: bool, initial_prompt: str | Non
     return cmd
 
 
-RESERVED_ENV_PREFIX = "AGENTMGR_"  # wm's own settings: AGENTMGR_HOME in a session would point its hooks at another DB
-
-
 def parse_env(pairs: list[str]) -> dict[str, str]:
     env: dict[str, str] = {}
     for pair in pairs:
         key, sep, value = pair.partition("=")
         if not sep or not key:
             raise WorkstreamError(f"--env {pair!r} must look like NAME=value")
-        if key == "PATH" or key.startswith(RESERVED_ENV_PREFIX):
+        if reserved_env_key(key):
             raise WorkstreamError(f"--env {key} is set by wm and can't be overridden")
         env[key] = value
     return env
