@@ -40,12 +40,11 @@ def tmux_socket():
         socket.unlink(missing_ok=True)  # tmux leaves the file behind
 
 
-def join_server_loops(before: set[threading.Thread]) -> None:
-    """Wait for the background loops of a Server the test ran: one still in a state push after the test would open the
-    database of the next test, or the real ~/.agents-manager once HOME is restored."""
+def join_threads(before: set[threading.Thread]) -> None:
+    """Wait for the threads the test started, such as a Server's background loops: one still in a state push after the
+    test would open the database of the next test, or the real ~/.agents-manager once HOME is restored."""
     for t in set(threading.enumerate()) - before:
-        job = t.name.startswith("wm-plugin-") and not t.name.startswith("wm-plugin-request-")  # those idle for ever
-        if job or t.name.endswith("(_every)"):
+        if not t.name.startswith("wm-plugin-request-"):  # a Server's plugin workers idle for ever, touching nothing
             t.join(15)
             assert not t.is_alive(), f"{t.name} outlived its test"
 
@@ -74,5 +73,5 @@ def env(tmp_path, monkeypatch, tmux_socket):
     threads = set(threading.enumerate())
     yield type("Env", (), {"code": code, "origins": origins, "root": tmp_path,
                            "workstreams": tmp_path / "workstreams"})
-    join_server_loops(threads)
+    join_threads(threads)
     config.get_config.cache_clear()

@@ -1,9 +1,23 @@
 import asyncio
 
+import pytest
 from textual.widgets import DataTable
 
 from agentmgr import db, tmux, tui
 from agentmgr import workstream as ws_mod
+
+
+@pytest.fixture(autouse=True)
+def no_periodic_reload(monkeypatch):
+    """Without the dashboard's timers: on a busy machine a reload can take longer than the 2s between them, and the next
+    one cancels it, which wait_for_complete raises. The dashboard still reloads as it opens and after each action."""
+    real = tui.Dashboard.set_interval
+
+    def set_interval(self, interval, callback=None, **kwargs):
+        if callback not in (self.reload, self.fetch_bases):
+            return real(self, interval, callback, **kwargs)
+
+    monkeypatch.setattr(tui.Dashboard, "set_interval", set_interval)
 
 
 def test_archived_view_and_restore(env, monkeypatch):
