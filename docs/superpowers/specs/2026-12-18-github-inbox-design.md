@@ -95,7 +95,7 @@ interval_seconds = 120
 | `label` | none | This user's label. Required: `enabled = true` without a label is a config error that `wm doctor` reports, and nothing is checked. Set in Settings (below). A personal label keeps one user's requests apart from another's on a shared repo, and apart from an unrelated `wm` or `ws` label in someone else's repo. |
 | `permission_mode` | `"auto"` | Passed to `wm new --permission-mode`. `"auto"` starts work at once. `"plan"` makes Claude Code plan first and wait for the user to accept the plan. Any mode `wm new` accepts is allowed. Auto mode is on every plan and provider with a supported model, but a Team or Enterprise admin can turn it off, and then Claude Code silently starts the session in manual mode, where it stops at the first permission prompt. The docs say so, and say to use `"plan"` in that case. |
 | `ask_tools` | `[]` | Extra rules, added to wm's built-in list (next section). |
-| `env` | `{}` | Passed as `--env`. For example a read-only cloud profile. Not for secrets, as with `wm new --env`. |
+| `env` | `{}` | Passed as `--env`. For example a read-only cloud profile. Not for secrets, as with `wm new --env`. The same keys are refused: `PATH` and `AGENTMGR_*` are config problems. |
 | `interval_seconds` | `120` | How often the app-server checks. Minimum 30. |
 
 ### Hold everything outward until the user arrives
@@ -277,7 +277,8 @@ back so the next check retries. To avoid a notice every two minutes, the app sho
   jobs run, only while the feature is on. It re-reads the config each pass, so turning the switch on or off
   takes effect at the next tick without a restart.
 - **On wake and at launch** the app calls an RPC that runs a pass at once. The app learns of wake from
-  `NSWorkspace.didWakeNotification`.
+  `NSWorkspace.didWakeNotification`. Its problems (a failed search, an issue that failed or was left alone) go
+  through the same once-per-run notices as the timer's.
 - **The terminal dashboard** (`wm` with no arguments) runs the same pass on the same timer while it is open, so
   a user without the app gets it too. It has no wake hook; the timer picks up within one interval of waking.
   The lock keeps it and the app-server from running a pass at the same moment. *(Builder check: settled by the
@@ -285,7 +286,8 @@ back so the next check retries. To avoid a notice every two minutes, the app sho
 - **One pass at a time** across processes: a lock file in the `wm` home, taken without blocking. A pass that
   can't take it returns at once ("another check is running").
 - **No more than 5 issues per pass**, oldest first, so a mislabelled batch can't start twenty sessions at once.
-  The rest wait for the next pass.
+  The rest wait for the next pass. The search returns at most the 50 oldest labelled issues; newer ones wait until
+  older ones are claimed or unlabelled, and the docs' Limits say so.
 
 ### Open at login
 
@@ -295,7 +297,8 @@ independent of the inbox: it is useful on its own, and the inbox caption in Sett
 ### Settings and doctor
 
 - Settings → wm gains "Start workstreams from GitHub issues": a switch and a text field for the label. The
-  field is prefilled with `ws-<gh login>` when empty, and the switch can't be turned on while it is empty. The
+  field is prefilled with `ws-<gh login>` when empty (the login is looked up again after ten minutes, in case
+  the user switched `gh` accounts), and the switch can't be turned on while it is empty. The
   label must be a valid GitHub label name. The caption says that only issues you wrote, assigned to you and
   labelled by you, in repos `wm` knows, are used, and that you create the label in each repo you want to use it
   in. The other keys are edited in `config.toml`; the caption says so.
