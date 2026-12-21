@@ -258,8 +258,9 @@ pre-approves only:
 
 - editing files inside the workstream's repo folders (Claude Code still refuses `.git` and its own `.claude/`
   settings), and TASK.md;
-- `git -C <repo folder> status`, `log`, `diff` and `show`: manual mode asks before any other git command run from
-  the workstream folder, read-only ones included;
+- `git -C <repo folder> status`, `git -C <repo folder> diff` and `git -C <repo folder> log --oneline`, exactly as
+  written: manual mode asks before any other git command or option run from the workstream folder, read-only ones
+  included (`git log --output=<file>` writes a file);
 - `wm comment KEY`, to post on the issue that started it;
 - `wm set KEY` and `wm add-repo KEY`, as in every workstream.
 
@@ -284,6 +285,8 @@ didn't start.
 
 - What waits for you is Claude Code's `manual` mode, not a sandbox. If you approve a command, it runs with your
   access, edited files included (a test run executes whatever the session wrote).
+- The session can read any file your account can and can post on its issue without asking. Instructions planted in
+  something it reads could have it paste a file's contents into a comment, which is public on a public repo.
 - A collaborator with write access to a repo could rename a label you once added to one of your issues into your
   inbox label. The issue's content is still yours, but the timing of the start isn't.
 - Anything that acts on GitHub as you (an app you authorised, a token) counts as you.

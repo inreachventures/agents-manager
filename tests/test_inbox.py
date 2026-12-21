@@ -131,8 +131,8 @@ def test_an_inbox_session_starts_in_manual_mode_with_edits_and_comments_allowed(
     assert cmd[cmd.index("--permission-mode") + 1] == "manual"
     assert f"Bash(wm comment {ws.key} *)" in allowed
     assert "Edit(./acme-web/**)" in allowed
-    assert {"Bash(git -C acme-web status)", "Bash(git -C acme-web diff *)"} <= set(allowed)
-    assert not any("commit" in a or "push" in a for a in allowed)
+    git = {a for a in allowed if a.startswith("Bash(git ")}
+    assert git == {"Bash(git -C acme-web status)", "Bash(git -C acme-web diff)", "Bash(git -C acme-web log --oneline)"}
     workstream.add_repo(ws.key, "release-tools")  # a repo added later is editable too
     assert "Edit(./release-tools/**)" in _allowed(ws)[0]
 

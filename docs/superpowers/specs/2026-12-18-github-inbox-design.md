@@ -113,8 +113,8 @@ shared memory folder, plugin extras) plus, for an inbox workstream:
 
 | Pre-approved | Rule |
 |---|---|
-| File edits inside the workstream's repo folders | `Edit(./<folder>/**)` for each repo folder, including repos added later with `wm add-repo` |
-| Reading its repos with git | `Bash(git -C <folder> status)`, `log`, `diff` and `show`, each alone and with arguments, for each repo folder |
+| File edits inside the workstream's repo folders | `Edit(./<folder>/**)` for each repo folder (a repo added later with `wm add-repo` once the session is resumed: the rules are fixed when it starts) |
+| Reading its repos with git | `Bash(git -C <folder> status)`, `Bash(git -C <folder> diff)` and `Bash(git -C <folder> log --oneline)`, exactly, for each repo folder |
 | Comments on the issue that started it | `Bash(wm comment KEY *)` |
 
 Claude Code refuses edits to `.git` and its own `.claude/` settings even under a matching allow rule (checked on
@@ -123,11 +123,14 @@ user approves a command, and then the user is there.
 
 Manual mode asks before every git command a session runs from the workstream folder, read-only ones included
 (`git -C repo log`, `cd repo && git status`), because a repo's hooks and config could run code. These repos are the
-user's own, so the read-only subcommands above are pre-approved in the `git -C <folder>` form, and TASK.md tells the
-session to use that form. Claude Code still asks when such a command is chained with another, redirected, or holds a
-command substitution (checked on 2.1.353). One gap is left: `git log` and `git diff` take `--output=<file>`, which
-writes a local file; nothing leaves the machine. *(Added after the trial: the first inbox session stopped at a
-prompt on its very first `git -C … log`.)*
+user's own, so three read-only commands are pre-approved exactly as written, in the `git -C <folder>` form, and
+TASK.md tells the session to use them. The rules have no trailing `*`: `git log`, `diff` and `show` take
+`--output=<path>` and `--format=<text>`, which together write any file anywhere, including the repo's `.git/config`,
+whose `core.fsmonitor` or `diff.external` then runs code on the next `git status` or `git diff`. Exact rules let no
+option through. Claude Code still asks when an allowed command is chained with another, redirected, or holds a
+command substitution; a pipe into a read-only command such as `head` runs (checked on 2.1.353). *(Added after the
+trial: the first inbox session stopped at a prompt on its very first `git -C … log`. Narrowed to exact commands after
+review showed the wildcard form allowed `--output` and so code execution.)*
 
 Nothing else is pre-approved: running tests, any command that changes something, commits, pushes, PRs, `gh`
 writes and every MCP tool need the user's approval.
@@ -160,7 +163,8 @@ context, so the instruction survives compaction.
 them in the GitHub app. It does so through `wm comment KEY --body TEXT` (or `--body-file PATH`), which posts to
 the issue the workstream was started from. wm records that issue in the workstream's launch settings when the
 inbox creates it and takes the target from there, never from the command line or from the external ids (which
-`wm set` can change), so the session cannot point it anywhere else. A workstream not started from an issue gets
+the pre-approved `wm set` can change), so the session cannot point it anywhere else. `wm set --clear-launch`, also
+pre-approved, only removes the session's own pre-approvals and the declining, so later prompts wait for the user. A workstream not started from an issue gets
 an error from `wm comment`. Every other way to comment (`gh issue comment`, `gh api`) prompts like any other
 command.
 

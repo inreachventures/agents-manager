@@ -192,7 +192,9 @@ def repo_instruction_imports(repos: list[RepoLink]) -> list[str]:
     return found
 
 
-GIT_READS = ("status", "log", "diff", "show")
+# exact commands, never with a trailing `*`: `git log`, `diff` and `show` take `--output=<path>` and `--format`, which
+# write any file (a repo's `.git/config` included, whose fsmonitor or diff.external then runs code on the next read)
+GIT_READS = ("status", "diff", "log --oneline")
 
 
 def allowed_tools(ws: Workstream, memory_dir: Path, extra: list[str], issue: str | None,
@@ -203,13 +205,12 @@ def allowed_tools(ws: Workstream, memory_dir: Path, extra: list[str], issue: str
     A workstream the inbox started from `issue` runs in manual mode while the user is away, so it may also edit files
     in its repo folders, read them with git and post on that issue with `wm comment`; everything else waits for the
     user. Manual mode asks before any git command run from the workstream folder (a repo's hooks and config could run
-    code), so the read-only ones are pre-approved in the `git -C <folder>` form, the one TASK.md tells the session to
-    use."""
+    code), so a few read-only ones are pre-approved, exactly as written in `GIT_READS` and in the `git -C <folder>`
+    form, the one TASK.md tells the session to use."""
     away = [f"Bash(wm comment {ws.key} *)"] if issue else []
     for folder in repo_folders if issue else []:
         away.append(f"Edit(./{folder}/**)")
-        for sub in GIT_READS:
-            away += [f"Bash(git -C {folder} {sub})", f"Bash(git -C {folder} {sub} *)"]
+        away += [f"Bash(git -C {folder} {read})" for read in GIT_READS]
     return [f"Bash(wm set {ws.key} *)", f"Bash(wm add-repo {ws.key} *)", f"Edit(./{TASK_FILE})",
             f"Edit(//{str(memory_dir).strip('/')}/**)", *away, *extra]
 
