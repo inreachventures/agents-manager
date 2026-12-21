@@ -80,8 +80,6 @@ def _context(conn, ws: db.Workstream, payload: dict, protected: list[tuple[str, 
         branches={Path(r.worktree_path).name: r.branch for r in db.list_repos(conn, ws.key)},
         writable=[cfg.memory_dir, scratch_dir(ws)],
         protected=protected,
-        unattended=db.get_launch(conn, ws.key).asks_until_takeover,
-        wm_home=cfg.home,
     )
 
 
@@ -341,16 +339,12 @@ def _status(conn, ws: db.Workstream, event: str, payload: dict, result: HookResu
     return None
 
 
-def _take_over(conn, ws: db.Workstream, payload: dict) -> str | None:
+def _take_over(conn, ws: db.Workstream, prompt: str) -> str | None:
     """The note for Claude when this prompt is the user taking the session over (`wm new --asks-until-takeover`).
-    Only a prompt someone typed counts. A turn Claude Code starts on its own arrives while the session is still
-    unattended: a background task reporting back comes wrapped in a tag, and a scheduled task or /loop wakeup
-    carries a `source` (`schedule_wakeup`, `loop_wakeup`). A typed prompt carries none, so any `source`, even one
-    this code doesn't know, leaves the holds in place."""
-    prompt = payload.get("prompt") or ""
+    Only a prompt someone typed counts: a turn Claude Code sends on its own, such as a background task reporting
+    back, arrives while the session is still unattended."""
     try:
-        if payload.get("source") is not None or not typed_text(prompt) or not db.get_launch(
-                conn, ws.key).asks_until_takeover:
+        if not typed_text(prompt) or not db.get_launch(conn, ws.key).asks_until_takeover:
             return None  # the common case, without importing workstream
         from . import workstream  # here, not at the top: it pulls in rapidfuzz, and every tool call runs a hook
 
@@ -401,7 +395,7 @@ def dispatch(event: str, payload: dict) -> None:
         _log(f"{event}: plugins: {type(e).__name__}: {e}")
         results = []
     result = merge(results)
-    if event == "UserPromptSubmit" and not aux and (note := _take_over(conn, ws, payload)):
+    if event == "UserPromptSubmit" and not aux and (note := _take_over(conn, ws, payload.get("prompt") or "")):
         result.context = "\n\n".join(c for c in (result.context, note) if c)
     text = None if aux else _status(conn, ws, event, payload, result)
     _output(event, result, text)
