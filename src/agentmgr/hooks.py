@@ -339,20 +339,94 @@ def _status(conn, ws: db.Workstream, event: str, payload: dict, result: HookResu
     return None
 
 
-def _take_over(conn, ws: db.Workstream, prompt: str) -> str | None:
-    """The note for Claude when this prompt is the user taking the session over (`wm new --asks-until-takeover`).
-    Only a prompt someone typed counts: a turn Claude Code sends on its own, such as a background task reporting
-    back, arrives while the session is still unattended."""
+_TAIL_BLOCK = 1 << 16
+PROMPT_MARKS = ("promptSource", "turnOrigin", "origin")  # on prompt entries only, never on tool results
+
+
+def _is_prompt_entry(line: bytes) -> dict | None:
+    if not any(f'"{mark}"'.encode() in line for mark in PROMPT_MARKS):
+        return None
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return None  # a line still being written, or not JSON
+    if isinstance(entry, dict) and entry.get("type") == "user" and any(mark in entry for mark in PROMPT_MARKS):
+        return entry
+    return None
+
+
+def latest_prompt_entry(transcript: Path) -> dict | None:
+    """The transcript entry of the latest prompt the session was given, by a person or not; None if there is none or
+    the file can't be read. Claude Code (2.1.353) marks prompt entries with `turnOrigin`, `promptSource` and `origin`
+    (a typed slash command carries `turnOrigin` and `origin` only); tool results and a command's expanded text carry
+    none. Read from the end, a block at a time: transcripts grow to megabytes and this runs on every tool call while
+    a session waits for its user."""
+    try:
+        with transcript.open("rb") as f:
+            end = f.seek(0, os.SEEK_END)
+            partial: list[bytes] = []  # the start of the earliest line seen so far, newest block last
+            while end > 0:
+                start = max(0, end - _TAIL_BLOCK)
+                f.seek(start)
+                block = f.read(end - start)
+                end = start
+                cut = block.find(b"\n")
+                if cut == -1 and end > 0:
+                    partial.insert(0, block)  # one long line: join it once, when its start turns up
+                    continue
+                head, body = (block[:cut], block[cut + 1:]) if end > 0 else (b"", block)
+                lines = (body + b"".join(partial)).split(b"\n")
+                partial = [head] if end > 0 else []
+                for line in reversed(lines):
+                    if (entry := _is_prompt_entry(line)) is not None:
+                        return entry
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+_COMMAND = re.compile(r"<command-name>(.*?)</command-name>", re.DOTALL)
+_COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.DOTALL)
+
+
+def _prompt_text(entry: dict) -> str:
+    """The prompt as the person sent it: a typed slash command (recorded wrapped in tags) as `/name args`."""
+    content = (entry.get("message") or {}).get("content")
+    if isinstance(content, list):
+        content = " ".join(b.get("text", "") for b in content if isinstance(b, dict))
+    if not isinstance(content, str):
+        return ""
+    if name := _COMMAND.search(content):
+        args = _COMMAND_ARGS.search(content)
+        return " ".join(p for p in (name[1].strip(), args[1].strip() if args else "") if p)
+    return typed_text(content)
+
+
+def _take_over(conn, ws: db.Workstream, payload: dict) -> str | None:
+    """The note for Claude when the user has taken the session over (`wm new --asks-until-takeover`, or an inbox
+    session the user has joined); None otherwise.
+
+    Decided after the fact, from the transcript: the `UserPromptSubmit` hook fires for a prompt someone typed and for
+    one Claude Code sends on its own (a scheduled task or `/loop` wakeup) with nothing in the payload to tell them
+    apart, and the prompt is not in the transcript yet. By the next tool call or the end of the turn it is, marked
+    with `origin.kind` "human" when a person sent it. Anything else, including a transcript this code can't read or
+    a Claude Code that doesn't mark prompts, leaves the session as it is."""
     try:
         launch = db.get_launch(conn, ws.key)
-        if not typed_text(prompt) or not (launch.asks_until_takeover or launch.away):
-            return None  # the common case, without importing workstream
+        if not (launch.asks_until_takeover or launch.away):
+            return None  # the common case, without reading the transcript
+        entry = latest_prompt_entry(Path(payload.get("transcript_path") or ""))
+        if entry is None or entry.get("isMeta") or (entry.get("origin") or {}).get("kind") != "human":
+            return None
+        prompt = _prompt_text(entry)
+        if not prompt:
+            return None
         from . import workstream  # here, not at the top: it pulls in rapidfuzz, and every tool call runs a hook
 
         with _plugin_output():  # regenerating runs plugins' CLAUDE.md handlers
             return workstream.take_over(conn, ws, prompt)
-    except Exception as e:  # noqa: BLE001 - never break the prompt; the rules stay until the next one
-        _log(f"UserPromptSubmit: takeover: {type(e).__name__}: {e}")
+    except Exception as e:  # noqa: BLE001 - never break the hook; the session stays as it is until the next one
+        _log(f"takeover: {type(e).__name__}: {e}")
         return None
 
 
@@ -382,9 +456,11 @@ def away_message(key: str) -> str:
             "waiting, and end your turn.")
 
 
-def _permission_request(conn, ws: db.Workstream) -> None:
+def _permission_request(conn, ws: db.Workstream, payload: dict) -> None:
     """While the user is away (`Launch.away`), decline the prompt so the session carries on instead of waiting on it.
-    No output otherwise: Claude Code shows its prompt. If this hook fails, the prompt is shown too."""
+    No output otherwise: Claude Code shows its prompt. If this hook fails, the prompt is shown too. The user may have
+    just arrived: their prompt is checked first, so the first step they ask for reaches them."""
+    _take_over(conn, ws, payload)
     if db.get_launch(conn, ws.key).away:
         _emit({"hookSpecificOutput": {"hookEventName": "PermissionRequest",
                                       "decision": {"behavior": "deny", "message": away_message(ws.key)}}})
@@ -397,16 +473,20 @@ def dispatch(event: str, payload: dict) -> None:
         return  # not a managed session
     if event == "PermissionRequest":
         if not os.environ.get(AUX_ENV):
-            _permission_request(conn, ws)
+            _permission_request(conn, ws, payload)
         return
     aux = os.environ.get(AUX_ENV) or None
+    note = _take_over(conn, ws, payload) if event in ("PostToolUse", "Stop") and not aux else None
     if event == "PreToolUse" and (reason := check_tool(conn, ws, payload, aux)):
         _deny(reason)
         return
     if event == "PostToolUse" and (reason := check_drift(conn, ws, payload)):
         if not aux:
             _working(conn, ws)
-        _emit({"decision": "block", "reason": reason})
+        out: dict = {"decision": "block", "reason": reason}
+        if note:
+            out["hookSpecificOutput"] = {"hookEventName": event, "additionalContext": note}
+        _emit(out)
         return
     try:
         results = run_plugins(conn, ws, event, payload, aux)
@@ -414,7 +494,7 @@ def dispatch(event: str, payload: dict) -> None:
         _log(f"{event}: plugins: {type(e).__name__}: {e}")
         results = []
     result = merge(results)
-    if event == "UserPromptSubmit" and not aux and (note := _take_over(conn, ws, payload.get("prompt") or "")):
+    if note and event == "PostToolUse":  # after Stop the note would reach no one; the rules are gone all the same
         result.context = "\n\n".join(c for c in (result.context, note) if c)
     text = None if aux else _status(conn, ws, event, payload, result)
     _output(event, result, text)

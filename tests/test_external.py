@@ -1,9 +1,10 @@
 import json
 import time
+from pathlib import Path
 
 import pytest
 
-from agentmgr import db
+from agentmgr import db, hooks
 from agentmgr import workstream as ws_mod
 
 from .conftest import sh
@@ -770,12 +771,37 @@ def _settings(ws) -> dict:
     return json.loads((ws.path / ".claude" / "settings.json").read_text())["permissions"]
 
 
-def _prompt(monkeypatch, capsys, ws, prompt):
+TYPED = {"promptSource": "typed", "turnOrigin": "human", "origin": {"kind": "human"}}
+SCHEDULED = {"isMeta": True, "promptSource": "system", "turnOrigin": "scheduled", "wakeupSource": "loop_wakeup"}
+# as Claude Code 2.1.353 records them
+TYPED_COMMAND = {"turnOrigin": "human", "origin": {"kind": "human"}}
+SCHEDULED_COMMAND = {"turnOrigin": "scheduled", "wakeupSource": "schedule_wakeup"}
+TASK_NOTIFICATION = {"promptSource": "system", "origin": {"kind": "task-notification"}}
+PEER = {"isMeta": True, "promptSource": "system", "origin": {"kind": "peer"}}
+COMMAND = ("<command-message>ship</command-message>\n<command-name>/ship</command-name>\n"
+           "<command-args>now</command-args>")
+
+
+def _transcript(ws) -> Path:
+    return ws.path / "transcript.jsonl"
+
+
+def _record(ws, entry: dict) -> None:
+    with _transcript(ws).open("a") as f:
+        f.write(json.dumps(entry) + "\n")
+
+
+def _prompt(monkeypatch, capsys, ws, prompt, marks=TYPED, event="PostToolUse"):
+    """A prompt as Claude Code 2.1.353 delivers it: `UserPromptSubmit` before the prompt is in the transcript (the
+    same payload whoever sent it), then the prompt recorded with its marks, then the first tool call (or the end of
+    the turn). Returns what the later hook printed."""
     from .test_guard_hooks import run_hook
 
     monkeypatch.setattr("agentmgr.notify.notify", lambda *a: None)
-    out = run_hook(monkeypatch, capsys, "UserPromptSubmit", {"session_id": ws.session_id, "cwd": ws.folder,
-                                                             "prompt": prompt})
+    base = {"session_id": ws.session_id, "cwd": ws.folder, "transcript_path": str(_transcript(ws))}
+    assert run_hook(monkeypatch, capsys, "UserPromptSubmit", {**base, "prompt": prompt}) == ""
+    _record(ws, {"type": "user", **marks, "message": {"role": "user", "content": prompt}})
+    out = run_hook(monkeypatch, capsys, event, {**base, "tool_name": "Read", "tool_input": {}, "tool_response": {}})
     return json.loads(out) if out else {}
 
 
@@ -887,13 +913,71 @@ def test_a_background_task_reporting_back_is_not_a_takeover(env, monkeypatch, ca
     ws = _until_takeover("unattended")
     _prompt(monkeypatch, capsys, ws, "eng-agent opened this workstream. Start now.")
     notice = "<task-notification> <task-id>b7de</task-id> <status>completed</status></task-notification>"
-    assert _prompt(monkeypatch, capsys, ws, notice) == {}
+    assert _prompt(monkeypatch, capsys, ws, notice, marks=TASK_NOTIFICATION) == {}
+    assert _prompt(monkeypatch, capsys, ws, "from another session", marks=PEER) == {}
+    assert _prompt(monkeypatch, capsys, ws, notice) == {}  # tag-wrapped text never counts, however it is marked
     assert _settings(ws)["ask"] == ASKS
     assert db.get_launch(db.connect(), ws.key).asks_until_takeover
     pasted = '<pasted_content id="a1">\nTraceback\n</pasted_content id="a1">\nwhy?'
     out = _prompt(monkeypatch, capsys, ws, pasted)  # a paste the user sends is their message
     assert "user has joined this session" in out["hookSpecificOutput"]["additionalContext"]
     assert "ask" not in _settings(ws)
+
+
+def test_a_scheduled_prompt_is_not_a_takeover(env, monkeypatch, capsys):
+    ws = _until_takeover("scheduled")
+    assert _prompt(monkeypatch, capsys, ws, "check the build", marks=SCHEDULED) == {}
+    assert _settings(ws)["ask"] == ASKS
+    out = _prompt(monkeypatch, capsys, ws, "check the build")  # the same words, typed
+    assert "user has joined this session" in out["hookSpecificOutput"]["additionalContext"]
+
+
+def test_a_typed_slash_command_is_a_takeover_and_a_scheduled_one_is_not(env, monkeypatch, capsys):
+    ws = _until_takeover("slash")
+    assert _prompt(monkeypatch, capsys, ws, COMMAND, marks=SCHEDULED_COMMAND) == {}
+    _record(ws, {"type": "user", "isMeta": True, "message": {"role": "user", "content": "the command's text"}})
+    assert _prompt(monkeypatch, capsys, ws, "noted", marks={}) == {}  # an unmarked entry isn't a prompt
+    assert _settings(ws)["ask"] == ASKS
+    out = _prompt(monkeypatch, capsys, ws, COMMAND, marks=TYPED_COMMAND)
+    assert "user has joined this session" in out["hookSpecificOutput"]["additionalContext"]
+    assert hooks._prompt_text({"message": {"content": COMMAND}}) == "/ship now"
+
+
+def test_odd_transcript_lines_are_skipped(env, tmp_path):
+    transcript = tmp_path / "t.jsonl"
+    typed = json.dumps({"type": "user", **TYPED, "message": {"content": "go"}})
+    transcript.write_text("\n".join([typed, '["promptSource"]', '{"promptSource": "x"', "x" * 5_000_000]))
+    started = time.monotonic()
+    assert hooks.latest_prompt_entry(transcript)["message"]["content"] == "go"
+    assert time.monotonic() - started < 2  # one long line is joined once, not once per block
+    transcript.write_bytes(b"\xff\xfe" + typed.encode())
+    assert hooks.latest_prompt_entry(transcript) is None
+
+
+def test_a_prompt_without_marks_is_not_a_takeover(env, monkeypatch, capsys):
+    ws = _until_takeover("old claude")
+    assert _prompt(monkeypatch, capsys, ws, "ok", marks={"promptSource": "typed"}) == {}  # no origin: can't tell
+    assert _prompt(monkeypatch, capsys, ws, "ok", marks={**TYPED, "isMeta": True}) == {}
+    assert _prompt(monkeypatch, capsys, ws, "ok", marks={}) == {}
+    assert _settings(ws)["ask"] == ASKS
+
+
+def test_takeover_at_the_end_of_a_turn_without_tools(env, monkeypatch, capsys):
+    ws = _until_takeover("no tools")
+    assert _prompt(monkeypatch, capsys, ws, "hi", event="Stop") == {}  # nobody left to tell
+    assert "ask" not in _settings(ws)
+
+
+def test_tool_results_after_the_prompt_dont_hide_it(env, monkeypatch, capsys):
+    ws = _until_takeover("long turn")
+    _record(ws, {"type": "user", **TYPED, "message": {"role": "user", "content": "go"}})
+    for _ in range(300):  # past the first block read from the end
+        _record(ws, {"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "content": "x" * 500}]}})
+        _record(ws, {"type": "assistant", "message": {"role": "assistant", "content": "promptSource " * 20}})
+    entry = hooks.latest_prompt_entry(_transcript(ws))
+    assert entry is not None and entry["message"]["content"] == "go"
+    assert hooks.latest_prompt_entry(ws.path / "missing.jsonl") is None
 
 
 def test_a_broken_launch_row_never_breaks_the_prompt(env, monkeypatch, capsys):
