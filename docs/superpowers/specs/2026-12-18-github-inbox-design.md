@@ -20,7 +20,7 @@ other people will want to change.
 
 - An open issue that **you wrote, that is assigned to you, and that carries your own label** becomes a
   workstream, once, as soon as `wm` is running. Each user picks their label in the app's Settings (for example
-  `ws-alice`), so an issue can only ever start work on its owner's laptop.
+  `wm-alice`), so an issue can only ever start work on its owner's laptop.
 - A request made while the laptop is shut or asleep waits on GitHub and starts after the laptop wakes, within
   a couple of minutes at most.
 - The issue tells you what happened, in a comment: which workstream started, or why it was skipped.
@@ -80,7 +80,7 @@ A table in `config.toml`, off unless `enabled` is true:
 ```toml
 [github_inbox]
 enabled = true
-label = "ws-alice"                    # this user's own label; no default
+label = "wm-alice"                    # this user's own label; no default
 env = { AWS_PROFILE = "readonly" }    # the session's environment
 interval_seconds = 120
 ```
@@ -293,7 +293,7 @@ independent of the inbox: it is useful on its own, and the inbox caption in Sett
 ### Settings and doctor
 
 - Settings → wm gains "Start workstreams from GitHub issues": a switch and a text field for the label. The
-  field is prefilled with `ws-<gh login>` when empty (the login is looked up again after ten minutes, in case
+  field is prefilled with `wm-<gh login>` when empty (the login is looked up again after ten minutes, in case
   the user switched `gh` accounts), and the switch can't be turned on while it is empty. The
   label must be a valid GitHub label name. The caption says that only issues you wrote, assigned to you and
   labelled by you, in repos `wm` knows, are used, and that you create the label in each repo you want to use it

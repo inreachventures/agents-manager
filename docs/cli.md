@@ -193,7 +193,7 @@ In the app, Settings → wm → "Start workstreams from GitHub issues", or in `~
 ```toml
 [github_inbox]
 enabled = true
-label = "ws-alice"                        # your own label; there is no default
+label = "wm-alice"                        # your own label; there is no default
 env = { AWS_PROFILE = "readonly" }        # the session's environment, as `wm new --env`; not for secrets
 interval_seconds = 120                    # how often the app checks; at least 30
 ```

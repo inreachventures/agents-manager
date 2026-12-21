@@ -308,9 +308,9 @@ def test_a_terminal_showing_the_session_marks_it_seen_at_once(env, capsys):
 
 def test_save_github_inbox_round_trip(env):
     srv = server.Server(io.StringIO())
-    out = srv.rpc_save_github_inbox(True, "ws-alice")
+    out = srv.rpc_save_github_inbox(True, "wm-alice")
     assert out["github_inbox"]["enabled"] is True
-    assert out["github_inbox"]["label"] == "ws-alice"
+    assert out["github_inbox"]["label"] == "wm-alice"
     with pytest.raises(server.EXPECTED):
         srv.rpc_save_github_inbox(True, "")
     assert srv.rpc_save_github_inbox(False, "")["github_inbox"]["enabled"] is False
@@ -328,9 +328,9 @@ def test_suggest_label_caches_only_a_success(env, monkeypatch):
     assert srv.rpc_inbox_suggest_label() == {"label": None}  # gh is stubbed to fail
     assert server._login is None
     monkeypatch.setattr("agentmgr.inbox_github.gh", lambda args: inbox_github.GhResult(0, "Alice\n", ""))
-    assert srv.rpc_inbox_suggest_label() == {"label": "ws-alice"}
+    assert srv.rpc_inbox_suggest_label() == {"label": "wm-alice"}
     monkeypatch.setattr("agentmgr.inbox_github.gh", lambda args: pytest.fail("looked up twice"))
-    assert srv.rpc_inbox_suggest_label() == {"label": "ws-alice"}
+    assert srv.rpc_inbox_suggest_label() == {"label": "wm-alice"}
 
 
 def test_suggest_label_looks_the_login_up_again_after_a_while(env, monkeypatch):
@@ -338,12 +338,12 @@ def test_suggest_label_looks_the_login_up_again_after_a_while(env, monkeypatch):
     now = [1000.0]
     monkeypatch.setattr(server.time, "monotonic", lambda: now[0])
     monkeypatch.setattr("agentmgr.inbox_github.gh", lambda args: inbox_github.GhResult(0, "alice\n", ""))
-    assert srv.rpc_inbox_suggest_label() == {"label": "ws-alice"}
+    assert srv.rpc_inbox_suggest_label() == {"label": "wm-alice"}
     monkeypatch.setattr("agentmgr.inbox_github.gh", lambda args: inbox_github.GhResult(0, "bob\n", ""))
     now[0] += server.LOGIN_TTL - 1
-    assert srv.rpc_inbox_suggest_label() == {"label": "ws-alice"}
+    assert srv.rpc_inbox_suggest_label() == {"label": "wm-alice"}
     now[0] += 2
-    assert srv.rpc_inbox_suggest_label() == {"label": "ws-bob"}
+    assert srv.rpc_inbox_suggest_label() == {"label": "wm-bob"}
 
 
 def test_setup_does_not_call_gh(env, monkeypatch):
@@ -354,7 +354,7 @@ def test_setup_does_not_call_gh(env, monkeypatch):
 def test_inbox_notices_once(env, monkeypatch):
     from agentmgr import config, inbox
 
-    config.save_github_inbox(True, "ws-alice")
+    config.save_github_inbox(True, "wm-alice")
     srv = server.Server(io.StringIO())
     failed = inbox.Outcome("https://github.com/acme/web/issues/3", "failed", None, None, "could not start")
     monkeypatch.setattr(inbox_github, "check", lambda settings: [failed])
@@ -373,7 +373,7 @@ def test_inbox_pass_when_off_does_not_check(env, monkeypatch):
 def test_inbox_check_reports_problems_as_notices_once(env, monkeypatch):
     from agentmgr import config, inbox
 
-    config.save_github_inbox(True, "ws-alice")
+    config.save_github_inbox(True, "wm-alice")
     srv = server.Server(io.StringIO())
     ignored = inbox.Outcome("https://github.com/acme/web/issues/4", "ignored", None, None, "labelled by bob")
     monkeypatch.setattr(inbox_github, "check", lambda settings: [ignored])
