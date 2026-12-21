@@ -8,13 +8,13 @@ from __future__ import annotations
 import fcntl
 import json
 import logging
+import re
 import subprocess
 from dataclasses import dataclass
 from urllib.parse import quote
 
 from . import inbox, notify
 from .config import GithubInbox, get_config
-from .holds import parse_github_remote
 from .repos import discover
 
 log = logging.getLogger(__name__)
@@ -59,6 +59,19 @@ class GhResult:
     code: int
     out: str
     err: str
+
+
+_REMOTE = re.compile(
+    r"^(?:(?:https?|ssh|git)://(?:[^/@]+@)?github\.com/|(?:[^/@:]+@)?github\.com:)"
+    r"(?P<owner>[\w.-]+)/(?P<name>[\w.-]+?)(?:\.git)?/?$",
+    re.IGNORECASE,
+)
+
+
+def parse_github_remote(url: str) -> str | None:
+    """`owner/name`, lower-case, of a github.com remote URL in SSH or HTTPS form; None for any other host."""
+    m = _REMOTE.match(url.strip())
+    return f"{m['owner']}/{m['name']}".lower() if m else None
 
 
 def gh(args: list[str]) -> GhResult:
@@ -198,8 +211,8 @@ def _handle(issue: dict, owner: str, name: str, number: int, wm_repo: str | None
         comment(slug, number, text)
         notify.notify("wm inbox", f"Skipped {slug}#{number}: repo not known")
         return inbox.Outcome(url, "skipped", None, None, text)
-    item = inbox.Item(external_id=f"github:{slug}#{number}".lower(), repo=wm_repo, title=issue.get("title") or "",
-                      body=issue.get("body") or "", url=url, number=number)
+    item = inbox.Item(external_id=f"github:{slug}#{number}".lower(), issue=f"{slug}#{number}", repo=wm_repo,
+                      title=issue.get("title") or "", body=issue.get("body") or "", url=url, number=number)
     try:
         outcome = inbox.start(item, settings, launch=launch)
     except Exception as e:  # the label is already gone: whatever went wrong, put it back

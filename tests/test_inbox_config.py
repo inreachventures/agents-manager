@@ -26,8 +26,6 @@ def test_defaults(env):
     assert problems == []
     assert inbox.active
     assert inbox.label == "ws-alice"
-    assert inbox.permission_mode == "auto"
-    assert inbox.ask_tools == []
     assert inbox.env == {}
     assert inbox.interval_seconds == 120
 
@@ -44,9 +42,7 @@ def test_enabled_without_label_is_a_problem(env):
     'label = " x"',
     'label = "a,b"',
     f'label = "{"x" * 51}"',
-    'permission_mode = "yolo"',
     "interval_seconds = 10",
-    'ask_tools = "x"',
     "env = {A = 1}",
 ])
 def test_bad_values_are_problems(env, line):
@@ -54,14 +50,6 @@ def test_bad_values_are_problems(env, line):
     _write(f"[github_inbox]\nenabled = true\n{base}{line}\n")
     inbox, problems = load_github_inbox()
     assert problems
-    assert inbox.active is False
-
-
-def test_bypass_permissions_is_refused(env):
-    _write('[github_inbox]\nenabled = true\nlabel = "ws-alice"\npermission_mode = "bypassPermissions"\n')
-    inbox, problems = load_github_inbox()
-    assert problems == ["permission_mode bypassPermissions is not allowed for the inbox: it also skips Claude Code's "
-                        "protection of .claude/"]
     assert inbox.active is False
 
 
@@ -80,7 +68,7 @@ def test_unreadable_toml_is_a_problem(env):
 
 
 def test_save_keeps_the_rest(env):
-    path = _write('# my notes\nremote_control = true\n\n[github_inbox]\nask_tools = ["Bash(x *)"]\n')
+    path = _write('# my notes\nremote_control = true\n\n[github_inbox]\nenv = { A = "1" }\n')
     save_github_inbox(True, "ws-alice")
     text = path.read_text()
     assert "# my notes" in text
@@ -89,7 +77,7 @@ def test_save_keeps_the_rest(env):
     assert problems == []
     assert inbox.active
     assert inbox.label == "ws-alice"
-    assert inbox.ask_tools == ["Bash(x *)"]
+    assert inbox.env == {"A": "1"}
     save_github_inbox(False, "ws-alice")  # a second save replaces the keys instead of repeating them
     assert load_github_inbox()[0].enabled is False
     assert path.read_text().count("enabled") == 1

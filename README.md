@@ -182,9 +182,8 @@ remote_control = false                 # start sessions with Remote Control (Set
 
 Open a GitHub issue from the GitHub app, assign it to yourself and give it your own label. The next time `wm` is
 running (or when the Mac wakes), it starts a workstream for it in the issue's repo and a Claude session begins work.
-Until you type into it, the session may edit, commit, push its own branch, open a PR and comment on its issue
-(through `wm comment`); everything else that reaches outside its workstream is held for you. The hold is
-best-effort, not a sandbox: see [docs/cli.md](docs/cli.md#github-inbox).
+The session reads the code, plans, edits files in its repo folders and comments on its issue (through `wm comment`);
+everything else (tests, commits, pushes, PRs, connectors) waits at a permission prompt until you arrive.
 
 Off by default. Turn it on in Settings → wm, or in `config.toml`:
 
@@ -196,7 +195,7 @@ label = "ws-alice"   # your own label; create it in each repo you want to use it
 
 Only issues you wrote, assigned to you, labelled by you, never edited by anyone else, in repos `wm` knows, are used.
 Pair it with Remote Control (to follow the session from the Claude app) and "Open Workstreams at login", both in
-Settings → wm. [The GitHub inbox](docs/cli.md#github-inbox) has every setting, what is held, and the limits.
+Settings → wm. [The GitHub inbox](docs/cli.md#github-inbox) has every setting, what the session may do, and the limits.
 
 ## Plugins
 

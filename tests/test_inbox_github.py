@@ -13,7 +13,7 @@ LOGIN = "alice"
 
 
 def _settings(**kw):
-    base = dict(enabled=True, label="ws-alice", permission_mode="auto", ask_tools=[], env={}, interval_seconds=60)
+    base = dict(enabled=True, label="ws-alice", env={}, interval_seconds=60)
     return GithubInbox(**{**base, **kw})
 
 
@@ -264,7 +264,8 @@ def test_unknown_repo_is_skipped_with_comment(fake, web):
 
 
 def test_already_held(fake, web):
-    first = inbox.start(inbox.Item("github:acme/web#3", "acme-web", "Fix it", "b", "u", 3), _settings(), launch=False)
+    item = inbox.Item("github:acme/web#3", "acme/web#3", "acme-web", "Fix it", "b", "u", 3)
+    first = inbox.start(item, _settings(), launch=False)
     fake.add("acme/web", 3)
     [out] = inbox_github.check(_settings(), launch=False)
     assert out.kind == "existing"
@@ -315,3 +316,21 @@ def test_search_failure_raises(monkeypatch, web):
                         else GhResult(1, "", "no auth"))
     with pytest.raises(inbox_github.GhError):
         inbox_github.check(_settings(), launch=False)
+
+
+@pytest.mark.parametrize("url, repo", [
+    ("git@github.com:Acme/Web.git", "acme/web"),
+    ("https://github.com/acme/web", "acme/web"),
+    ("https://github.com/acme/web.git", "acme/web"),
+    ("https://github.com/acme/web/", "acme/web"),
+    ("https://x-access-token@github.com/acme/web.git", "acme/web"),
+    ("ssh://git@github.com/acme/web.git", "acme/web"),
+    ("git@gitlab.com:acme/web.git", None),
+    ("https://gitlab.com/acme/web", None),
+    ("https://github.com.evil.example/acme/web", None),
+    ("git@github.com:acme", None),
+    ("/Users/x/code/web", None),
+    ("", None),
+])
+def test_parse_github_remote(url, repo):
+    assert inbox_github.parse_github_remote(url) == repo

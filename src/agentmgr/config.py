@@ -76,11 +76,6 @@ def load_config() -> Config:
     )
 
 
-# The choices `claude --help` lists for --permission-mode (checked against Claude Code 2.1). Checked up front so a typo
-# fails before a workstream is made instead of killing its session; update this when claude adds or drops a mode.
-PERMISSION_MODES = ("acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan")
-
-
 def _short(path: Path) -> str:
     home = Path.home()
     return "~/" + path.relative_to(home).as_posix() if path.is_relative_to(home) and path != home else str(path)
@@ -140,8 +135,6 @@ class GithubInbox:
 
     enabled: bool
     label: str | None
-    permission_mode: str
-    ask_tools: list[str]
     env: dict[str, str]
     interval_seconds: int
 
@@ -187,8 +180,6 @@ def load_github_inbox() -> tuple[GithubInbox, list[str]]:
         table = {}
     enabled = table.get("enabled", False)
     label = table.get("label")
-    mode = table.get("permission_mode", "auto")
-    ask_tools = table.get("ask_tools", [])
     env = table.get("env", {})
     interval = table.get("interval_seconds", 120)
     if not isinstance(enabled, bool):
@@ -203,16 +194,6 @@ def load_github_inbox() -> tuple[GithubInbox, list[str]]:
             label = None
     if enabled and label is None and not any(p.startswith("label") for p in problems):
         problems.append("enabled needs a label")
-    if mode not in PERMISSION_MODES:
-        problems.append(f"permission_mode {mode!r} is not one of {', '.join(PERMISSION_MODES)}")
-        mode = "auto"
-    elif mode == "bypassPermissions":
-        problems.append("permission_mode bypassPermissions is not allowed for the inbox: it also skips Claude Code's "
-                        "protection of .claude/")
-        mode = "auto"
-    if not isinstance(ask_tools, list) or not all(isinstance(t, str) for t in ask_tools):
-        problems.append("ask_tools must be a list of strings")
-        ask_tools = []
     if not isinstance(env, dict) or not all(isinstance(v, str) for v in env.values()):
         problems.append("env must be a table of strings")
         env = {}
@@ -222,8 +203,7 @@ def load_github_inbox() -> tuple[GithubInbox, list[str]]:
     if isinstance(interval, bool) or not isinstance(interval, int) or interval < _MIN_INBOX_INTERVAL:
         problems.append(f"interval_seconds must be a whole number of at least {_MIN_INBOX_INTERVAL}")
         interval = 120
-    inbox = GithubInbox(enabled=enabled and not problems, label=label, permission_mode=mode,
-                        ask_tools=list(ask_tools), env=dict(env), interval_seconds=interval)
+    inbox = GithubInbox(enabled=enabled and not problems, label=label, env=dict(env), interval_seconds=interval)
     return inbox, problems
 
 

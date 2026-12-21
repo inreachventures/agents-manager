@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import shlex
 import shutil
 import sys
@@ -14,7 +15,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import claudetrust, db, gitops, naming, plugins, repos, templates, tmux
-from .config import PERMISSION_MODES, Config, get_config, reserved_env_key
+from .config import Config, get_config, reserved_env_key
 
 
 class WorkstreamError(RuntimeError):
@@ -156,7 +157,9 @@ def split_repo_query(query: str) -> tuple[str, str | None]:
 
 TASK_FILE_PROMPT = f"{templates.TASK_FILE} is written. Start on it now."
 
-# PERMISSION_MODES lives in config (the inbox settings validate against it too) and is re-exported here.
+# The choices `claude --help` lists for --permission-mode (checked against Claude Code 2.1). Checked here so a typo
+# fails before a workstream is made instead of killing its session; update this when claude adds or drops a mode.
+PERMISSION_MODES = ("acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan")
 
 
 def check_permission_mode(mode: str) -> None:
@@ -373,22 +376,26 @@ def take_over(conn, ws: db.Workstream, prompt: str) -> bool:
 # ---------------------------------------------------------------------------- set
 
 
+_ISSUE = re.compile(r"^([\w.-]+/[\w.-]+)#(\d+)$")
+
+
 def comment(key: str, body: str) -> str:
-    """Post `body` on the GitHub issue that started the workstream: the first `github:<owner>/<repo>#<n>` id it holds.
-    The target comes from the database and never from the caller. Returns what `gh` printed (the comment's URL)."""
-    from . import gh, holds
+    """Post `body` on the GitHub issue the inbox started the workstream from, as recorded in its launch settings.
+    The target comes from there and never from the caller or the external ids, which `wm set` can change. Returns
+    what `gh` printed (the comment's URL)."""
+    from . import gh
 
     if not body.strip():
         raise WorkstreamError("the comment is empty")
     conn = _conn()
     ws = require(conn, key)
-    ref = next((i for i in db.get_external_ids(conn, ws.key) if holds.parse_issue_id(i)), None)
-    if ref is None:
-        raise WorkstreamError(f"workstream {ws.key} holds no GitHub issue id")
-    repo, number = holds.parse_issue_id(ref)  # type: ignore[misc]
-    proc = gh.run(["issue", "comment", str(number), "--repo", repo, "--body-file", "-"], stdin=body)
+    issue = db.get_launch(conn, ws.key).issue
+    m = _ISSUE.match(issue or "")
+    if m is None:
+        raise WorkstreamError(f"workstream {ws.key} was not started from a GitHub issue")
+    proc = gh.run(["issue", "comment", m[2], "--repo", m[1], "--body-file", "-"], stdin=body)
     if proc.returncode != 0:
-        raise WorkstreamError(f"gh could not comment on {ref}: {(proc.stderr or proc.stdout).strip()}")
+        raise WorkstreamError(f"gh could not comment on {issue}: {(proc.stderr or proc.stdout).strip()}")
     return proc.stdout.strip()
 
 
@@ -713,7 +720,8 @@ def claude_command(ws: db.Workstream, *, resume: bool, initial_prompt: str | Non
     cmd += ["--name", ws.label]
     launch = db.get_launch(_conn(), ws.key)
     extra = plugins.allowed_tools(ws, db.list_repos(_conn(), ws.key))
-    cmd += ["--allowedTools", ",".join(templates.allowed_tools(ws, cfg.memory_dir, extra, launch.asks_until_takeover))]
+    repo_folders = [Path(r.worktree_path).name for r in db.list_repos(_conn(), ws.key)]
+    cmd += ["--allowedTools", ",".join(templates.allowed_tools(ws, cfg.memory_dir, extra, launch.issue, repo_folders))]
     # one memory for all workstreams (the default is per folder, so per workstream)
     cmd += ["--settings", json.dumps({"autoMemoryDirectory": str(cfg.memory_dir)})]
     if mode := launch.permission_mode:
@@ -723,8 +731,6 @@ def claude_command(ws: db.Workstream, *, resume: bool, initial_prompt: str | Non
     if initial_prompt:
         cmd.append(initial_prompt)
     return cmd
-
-
 
 
 def parse_env(pairs: list[str]) -> dict[str, str]:

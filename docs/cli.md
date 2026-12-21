@@ -57,7 +57,7 @@ The dashboard and Claude both use these; `wm <command> --help` explains each.
 |---|---|
 | `wm new` | Create a workstream. With no arguments you land in Claude and describe the task |
 | `wm set` | Set a workstream's 3-word name and ticket id, add or remove external ids, clear launch settings |
-| `wm comment` | Comment on the GitHub issue that started a workstream (its first `github:` external id): `--body TEXT` or `--body-file PATH` (`-` for stdin); see [GitHub inbox](#github-inbox) |
+| `wm comment` | Comment on the GitHub issue the inbox started a workstream from: `--body TEXT` or `--body-file PATH` (`-` for stdin); see [GitHub inbox](#github-inbox) |
 | `wm inbox check` | One pass over your GitHub issues, starting a workstream for each that qualifies; see [GitHub inbox](#github-inbox) |
 | `wm find` | Print the workstream holding an external id, or working on a repo's branch |
 | `wm add-repo` | Attach a repo: creates the worktree and branch inside the workstream folder |
@@ -102,7 +102,7 @@ archived, so the same work does not get a second workstream later. To free an id
 | `--env KEY=VALUE` (repeatable) | Added to the session's environment and applied again on `resume`. Values are stored in plain text in `wm`'s database, so do not put secrets in them. |
 | `--deny-tool RULE` (repeatable) | Added to the workstream's `.claude/settings.json` deny rules. Deny rules hold in every permission mode, and nobody can approve them, including the user when they later work in the session. |
 | `--ask-tool RULE` (repeatable) | Added to the workstream's `.claude/settings.json` ask rules. Claude Code asks before every matching call, in `auto` and `bypassPermissions` too, so an unattended session cannot run it, and a user who later works in the session can approve it. (In `dontAsk` mode Claude Code refuses a matching call instead of asking.) An unattended session that tries one waits on the prompt until someone answers, so tell it which actions to leave alone. Prefer this to `--deny-tool` for anything the user may want done once they take over, such as merging a PR. |
-| `--asks-until-takeover` | The `--ask-tool` rules hold only until the user takes the session over: the first prompt typed into it other than the one `wm` started it with. Turns Claude Code starts on its own, such as a background task reporting back or a scheduled task or `/loop` wakeup firing, don't count. `wm` then removes them from the workstream's `.claude/settings.json`, which the running session reloads, and they do not come back on `resume`. The permission mode, environment and deny rules stay. Use it when the ask rules are there only to keep the unattended session off some actions, so the user is not asked before each one once they are working in it. Needs at least one `--ask-tool`. |
+| `--asks-until-takeover` | The `--ask-tool` rules hold only until the user takes the session over: the first prompt typed into it other than the one `wm` started it with. Turns Claude Code sends on its own, such as a background task reporting back, don't count. `wm` then removes them from the workstream's `.claude/settings.json`, which the running session reloads, and they do not come back on `resume`. The permission mode, environment and deny rules stay. Use it when the ask rules are there only to keep the unattended session off some actions, so the user is not asked before each one once they are working in it. Needs at least one `--ask-tool`. |
 | `--json` | Print `{"key", "created", "archived", "folder"}` instead of prose. Python output from plugins while the workstream is made goes to stderr. Needs `--no-open` when a session starts, so a script cannot hang on `open`. |
 
 ```bash
@@ -148,7 +148,7 @@ object:
 {"key": "WS-4", "archived": false, "folder": "/Users/you/workstreams/WS-4",
  "external_ids": ["acme-alerts:queue-stuck@2026-12-07", "github:acme/web#12"],
  "launch": {"permission_mode": "auto", "env": {"AWS_PROFILE": "acme-readonly"}, "deny_tools": ["Bash(rm *)"],
-            "ask_tools": ["Bash(gh pr merge *)"], "asks_until_takeover": false}}
+            "ask_tools": ["Bash(gh pr merge *)"], "asks_until_takeover": false, "issue": null}}
 ```
 
 `external_ids` lists the ids in the order they were added, and is empty when there are none.
@@ -174,7 +174,7 @@ only place `wm` prints stored `--env` values.
 | `wm find` | found | nothing found (no output on stdout or stderr) | invalid options, a repo not matched or ambiguous, or any other error |
 | `wm set` | set | the id is held by another workstream, or invalid input | usage error |
 | `wm inbox check` | the pass ran, or the inbox is off, not set up correctly, or busy with another pass | `gh` can't identify the user, or the search fails | usage error |
-| `wm comment` | posted | no such workstream, it holds no GitHub issue id, not exactly one of `--body` and `--body-file`, an unreadable body file, or `gh` failed | usage error |
+| `wm comment` | posted | no such workstream, it was not started from a GitHub issue, not exactly one of `--body` and `--body-file`, an unreadable body file, or `gh` failed | usage error |
 
 A usage error is one the command line parser catches before `wm` runs: an unknown option or an
 option missing its value. Every command exits 2 on one.
@@ -193,8 +193,6 @@ In the app, Settings → wm → "Start workstreams from GitHub issues", or in `~
 [github_inbox]
 enabled = true
 label = "ws-alice"                        # your own label; there is no default
-permission_mode = "auto"                  # "auto" starts work at once; "plan" plans, then waits for you
-ask_tools = ["Bash(terraform apply *)"]   # held until you take over, on top of the built-in list below
 env = { AWS_PROFILE = "readonly" }        # the session's environment, as `wm new --env`; not for secrets
 interval_seconds = 120                    # how often the app checks; at least 30
 ```
@@ -203,8 +201,6 @@ interval_seconds = 120                    # how often the app checks; at least 3
 |---|---|---|
 | `enabled` | `false` | Turns the feature on. |
 | `label` | none | Your label. Required: `enabled = true` without one does nothing, and `wm doctor` says so. |
-| `permission_mode` | `"auto"` | Passed to `wm new --permission-mode`; any mode it accepts except `bypassPermissions`, which also skips Claude Code's protection of `.claude/`. |
-| `ask_tools` | `[]` | Extra Claude Code permission rules to hold, added to the built-in ones. |
 | `env` | `{}` | Passed as `--env`, with the same rule: `PATH` and `AGENTMGR_*` keys are refused, since `wm` sets them. |
 | `interval_seconds` | `120` | Time between checks while the app (or the dashboard) is running. |
 
@@ -253,80 +249,40 @@ Comments never name the machine: on a public repo that would publish it. The loc
 If creating the workstream fails, the label goes back and the next pass retries. The app shows each distinct failure
 once per run; `wm inbox check` prints it every time.
 
-### What the session may do unattended
+### What the session does before you arrive
 
-The session starts in the configured permission mode and works without you, but everything that reaches other people
-or shared systems is held until you type into it. It can read, edit, run tests, commit, push its own branch, open a
-PR and comment on its own issue. These are held, and stay held until your first message:
+The session starts in Claude Code's `manual` permission mode and begins work at once. In that mode it can read
+anything and run read-only commands, but any other tool call waits at a permission prompt until you answer it. `wm`
+pre-approves only:
 
-| Held | Rules |
-|---|---|
-| Every MCP tool | `mcp__*`. `wm` can't tell which tools of a connector write, so it holds all of them, reads included. |
-| GitHub writes other than opening a PR | `gh` issue (including `issue comment`), PR (except `pr create`; `pr revert` included), release, workflow, run, repo (including `repo autolink create` and `delete`), secret, variable, label, cache, gist, project, ssh-key, gpg-key, codespace and agent-task write subcommands; `gh alias`, `gh extension` and `gh auth token`; all of `gh api`. |
-| Any push other than to its own branch | Ask rules hold `git push` to `main` or `master`, `--all` and `--mirror`, including refspecs such as `HEAD:main`; `wm`'s guard refuses every other push that isn't the workstream's own branch (below). |
+- editing files inside the workstream's repo folders (Claude Code still refuses `.git` and its own `.claude/`
+  settings), and TASK.md;
+- `wm comment KEY`, to post on the issue that started it;
+- `wm set KEY` and `wm add-repo KEY`, as in every workstream.
 
-The full list is `BUILTIN_ASK_TOOLS` in `src/agentmgr/holds.py`. You can add rules with `ask_tools` but not remove
-built-in ones. The hold lifts when you send the first prompt and does not return on `wm resume`; if you want the
-session to read a connector before then, take it over first. Only a prompt you type counts: a background task
-reporting back, a message from another session, or a scheduled task or `/loop` wakeup the session set up leaves the
-hold in place.
+Everything else waits for you: running tests, any command that changes something, commits, pushes, PRs, `gh` writes
+and every MCP tool. Because the session can only do what is pre-approved, a command it writes some other way
+(`bash -c`, a script, a pipe into `sh`) waits too.
+
+Its TASK.md tells it to get as far as it can first: read the issue and the code, write real "Done when" criteria,
+plan, make the change as file edits, record what it did and what is left, and post a short summary on the issue.
+Only then does it take the first step that needs approval, with everything still waiting listed in TASK.md so you
+can approve it in one go. Approve the prompts one by one, or switch the session to another mode (Shift+Tab) once you
+have read what it did. `wm resume` starts it in `manual` again.
 
 The session comments on its issue only with `wm comment KEY --body TEXT` (or `--body-file PATH`, `-` for standard
-input). It posts to the first `github:` id the workstream holds, taken from `wm`'s own records and not from the
-command line, so it cannot comment elsewhere. `wm comment` works on any workstream with a GitHub issue id, and fails
-on one without. While unattended, a session can't use `wm comment` with another workstream's key, and can't change
-its own external ids or launch settings with `wm set`. `wm comment KEY` is pre-approved only in a workstream started
-unattended, and only until you take over; after that, and in any other workstream, it prompts like anything else
-sent in your name.
-
-The held rules match command text, so `wm`'s guard (its `PreToolUse` hook) also refuses these until you take over.
-It reads commands behind `{ }`, `if`, `while`, `!`, inside `$(...)` and backticks, inside `bash -c` (and the other
-shells) and `eval`, and past wrappers that run another program (`env`, `sudo`, `command`, `builtin`, `exec`,
-`time -p`, `nohup`, `coproc`, `nice`, `timeout`, `xargs`, `uv run` and the like):
-
-- every `tmux` command except reads (`list-*`, `display-message`, `show-*`, `has-session`, `capture-pane` and their
-  short forms): typing into its own pane would count as you taking over, and a new window or shell command would run
-  outside the guard;
-- `wm new`, `resume`, `open`, `unarchive`, `app-server`, `dashboard` and `next`, and `claude` by any path: each
-  starts a session without holds or can type into one. Running `wm`'s own code from Python (`python -m agentmgr`,
-  or any Python command naming `agentmgr`) is refused for the same reason;
-- any command naming the workstream's `.claude/settings` files, which hold the rules, or `wm`'s home folder
-  (`~/.agents-manager`, `$AGENTMGR_HOME`), whose database decides them. The shared memory folder inside it stays
-  open;
-- `gh` or `git` run by a path rather than by name, since the rules match the name; `gh` with its flags before the
-  command group (`gh -R owner/repo issue close 3`, which no rule matches: put them after); `gh pr checkout`;
-- `git push` other than to its own branch on a configured remote. The push names the remote by name, never a URL or
-  path (`https://…`, `git@host:…`, `/…`, `./…`, `~/…`, `file:…`, or `--repo`), and names the branch
-  (`git push -u origin <branch>`, `HEAD:<branch>`, `<branch>:<branch>`). A bare `git push`, `git push origin` or
-  `git push origin HEAD` goes wherever git config or the current `HEAD` says, so it is refused. Never `--tags`,
-  `--delete`, `--all`, `--mirror`, `--prune` or a `:ref` deletion;
-- what could change where a push goes or which branch `HEAD` is on: `git -c`, `git config` changes, `git remote`
-  other than listing it (`git remote`, `-v`, `show`, `get-url`), `git symbolic-ref` moving `HEAD`, and setting
-  `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR` or any `GIT_CONFIG*` variable;
-- a program named by an expansion (`$(which git) push`), which the guard can't see.
-
-The guard also refuses `wm hook` in attended sessions: it is for Claude Code's hooks, and a session calling it could
-fake your first prompt. In every session, `git checkout <branch> --` with no path after the `--` is refused like any
-other branch switch.
-
-Both the held rules and the guard read command text, so they are best-effort. They stop mistakes, and instructions
-injected through something the session reads, from reaching outside; they don't stop a session set on evading them.
-A script the session writes and then runs, and shell writes to git's own files (its config, `HEAD`), pass both, and
-fall to Claude Code's permission mode, which in auto mode means its own checks.
+input). It posts to the issue the workstream was started from, as `wm` recorded it then, never to a target from the
+command line or the external ids, so it cannot comment elsewhere. `wm comment` fails on a workstream the inbox
+didn't start.
 
 ### Limits
 
-- The held rules and the guard match command text (above). A script the session writes and runs, shell writes to
-  git's files, and git aliases you have already defined fall to Claude Code's permission mode.
-  Treat the list as a strong default, not a sandbox.
+- What waits for you is Claude Code's `manual` mode, not a sandbox. If you approve a command, it runs with your
+  access, edited files included (a test run executes whatever the session wrote).
 - A collaborator with write access to a repo could rename a label you once added to one of your issues into your
   inbox label. The issue's content is still yours, but the timing of the start isn't.
 - Anything that acts on GitHub as you (an app you authorised, a token) counts as you.
-- `permission_mode = "bypassPermissions"` is refused for the inbox: it also skips Claude Code's protection of
-  `.claude/`, where the held rules live.
 - A workstream that fails to start is retried every interval. The app reports it once per run.
-- A Team or Enterprise admin can turn auto mode off. Claude Code then silently starts the session in manual mode,
-  and it stops at the first permission prompt. If that is you, set `permission_mode = "plan"`.
 - GitHub.com only, issues only, and only through `gh`. Nothing calls into your machine; it asks GitHub.
 - If the Mac is shut or asleep, the issue waits on GitHub and is picked up on wake.
 - Each pass looks at no more than the 50 oldest open issues that you opened, assigned to you and gave your label.

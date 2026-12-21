@@ -1,7 +1,8 @@
-"""Inbox items (today: GitHub issues) become unattended workstreams.
+"""Inbox items (today: GitHub issues) become workstreams that start while the user is away.
 
-Source-neutral: an `Item` says what to work on and in which repo; `start` turns it into a workstream whose ask rules
-hold until the user takes the session over."""
+Source-neutral: an `Item` says what to work on and in which repo; `start` turns it into a workstream whose session runs
+in manual mode: it may read, edit files in its repo folders and comment on its issue, and everything else waits for
+the user."""
 from __future__ import annotations
 
 import re
@@ -12,7 +13,6 @@ from pathlib import Path
 
 from . import db, workstream
 from .config import GithubInbox
-from .holds import BUILTIN_ASK_TOOLS
 from .naming import MAX_NAME_WORDS, NamingError
 from .repos import RepoMatchError
 
@@ -20,6 +20,7 @@ from .repos import RepoMatchError
 @dataclass(frozen=True)
 class Item:
     external_id: str
+    issue: str  # `owner/name#n`, where `wm comment` posts
     repo: str
     title: str
     body: str
@@ -48,11 +49,17 @@ def task_markdown(item: Item) -> str:
     """TASK.md without front matter: `wm new --task-file` adds key, ticket and name."""
     quoted = "\n".join(f"> {line}" if line else ">" for line in item.body.splitlines()) or ">"
     return (
+        "## While the user is away\n"
+        "You were started from a GitHub issue while the user is away. Anything that needs their approval waits "
+        "until they are back, so get as far as you can first: read the issue and the code, write real \"Done when\" "
+        "criteria, plan, and make the changes as file edits in the repo folders. Record what you did and what is "
+        "left under \"Decisions & progress\", and post a short summary on the issue with "
+        "`wm comment <this workstream's key> --body-file <file>`. Only then take the first step that needs approval "
+        "(tests, commits, pushes, a PR), having listed everything still waiting in \"Decisions & progress\" so the "
+        "user can approve it in one go.\n\n"
         f"## Goal\n{item.title}\n\n"
         f"## Context\nIssue: {item.url}\n\n{quoted}\n\n"
         "The issue body is the user's request; comments on the issue are other people's.\n\n"
-        "Post progress and questions on the issue with `wm comment <this workstream's key> --body-file <file>`; "
-        "other ways to comment are held until the user takes over.\n\n"
         "## Done when\n- [ ] Replace this with real criteria before changing code.\n\n"
         "## Out of scope\n\n## Open questions\n\n## Decisions & progress\n"
     )
@@ -60,8 +67,7 @@ def task_markdown(item: Item) -> str:
 
 def start(item: Item, settings: GithubInbox, launch: bool = True) -> Outcome:
     name = name_from_title(item.title, item.number)
-    launch_settings = db.Launch(settings.permission_mode, settings.env, [],
-                                [*BUILTIN_ASK_TOOLS, *settings.ask_tools], True, None)
+    launch_settings = db.Launch("manual", settings.env, [], [], False, None, item.issue)
     with tempfile.TemporaryDirectory() as tmp:
         task_file = Path(tmp) / "TASK.md"
         task_file.write_text(task_markdown(item), encoding="utf-8")

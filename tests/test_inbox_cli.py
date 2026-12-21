@@ -34,7 +34,7 @@ def test_inbox_check_with_problems_points_to_doctor(env, monkeypatch):
     monkeypatch.setattr(inbox_github, "gh", boom)
     env.root.joinpath("home").mkdir(exist_ok=True)
     (env.root / "home" / "config.toml").write_text('[github_inbox]\nenabled = true\nlabel = "ws-alice"\n'
-                                                   'permission_mode = "nope"\n')
+                                                   'interval_seconds = 1\n')
     config.get_config.cache_clear()
     result = runner.invoke(app, ["inbox", "check"])
     assert result.exit_code == 0
