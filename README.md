@@ -223,7 +223,7 @@ your work committed and pushed, and keep backups.
 ## Develop
 
 ```sh
-.venv/bin/pytest -q
+.venv/bin/pytest -q -n auto                # the whole suite, one worker per core; leave out -n for a few tests
 .venv/bin/ruff check src tests
 macos/scripts/build-app.sh --open      # build the native app for this Mac and open it
 ```
