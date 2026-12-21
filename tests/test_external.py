@@ -890,6 +890,21 @@ def test_a_background_task_reporting_back_is_not_a_takeover(env, monkeypatch, ca
     assert "ask" not in _settings(ws)
 
 
+@pytest.mark.parametrize("source", ["schedule_wakeup", "loop_wakeup", "something_new"])
+def test_a_scheduled_prompt_is_not_a_takeover(env, monkeypatch, capsys, source):
+    from .test_guard_hooks import run_hook
+
+    ws = _until_takeover("scheduled")
+    monkeypatch.setattr("agentmgr.notify.notify", lambda *a: None)
+    out = run_hook(monkeypatch, capsys, "UserPromptSubmit", {"session_id": ws.session_id, "cwd": ws.folder,
+                                                             "prompt": "check the build", "source": source})
+    assert "additionalContext" not in out
+    assert _settings(ws)["ask"] == ASKS
+    assert db.get_launch(db.connect(), ws.key).asks_until_takeover
+    out = _prompt(monkeypatch, capsys, ws, "check the build")  # typed: no source
+    assert "user has joined this session" in out["hookSpecificOutput"]["additionalContext"]
+
+
 def test_a_broken_launch_row_never_breaks_the_prompt(env, monkeypatch, capsys):
     ws = _until_takeover("broken row")
     db.connect().execute("UPDATE ws_extra SET launch = '{not json' WHERE ws_key = ?", (ws.key,))

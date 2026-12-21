@@ -103,7 +103,15 @@ interval_seconds = 120
 Every inbox session gets wm's built-in ask rules plus the user's `ask_tools`, always with
 `--asks-until-takeover`. The unattended session cannot run a matching call; the first prompt the user types
 lifts them, and they don't come back on `resume`. This is what `wm new --ask-tool --asks-until-takeover`
-already supports (WS-78, WS-105, WS-115), turned into a default that suits anyone:
+already supports (WS-78, WS-105, WS-115), turned into a default that suits anyone.
+
+Only a typed prompt is a takeover. Claude Code also runs the `UserPromptSubmit` hook for turns it starts on its
+own: a background task or subagent reporting back and a message from another session arrive wrapped in a tag
+(`<task-notification>` and the like), and a scheduled task or `/loop` wakeup arrives with a `source` of
+`schedule_wakeup` or `loop_wakeup`. A typed prompt carries no `source`, so a prompt with any `source`, including
+one wm doesn't know yet, leaves the holds in place. *(Added after review: a scheduled wakeup that the session set
+up itself used to count as the user arriving. The `source` values come from Claude Code 2.1.353, whose protocol
+notes say they match the hook's `source`; the public hooks docs don't list the field yet.)*
 
 | Held | Rules |
 |---|---|
@@ -130,25 +138,41 @@ flags between `issue` and `comment`, `bash -c`), so a session could comment on a
 
 **Closing the ways around the hold.** Ask rules match command text, so wm's `PreToolUse` guard also refuses,
 while the session is unattended (`wm hook` in attended sessions too: it would let a session fake the user's first
-prompt): every `tmux` command except reads (`list-*`, `display-message`, `show-*`, `has-session`,
-`capture-pane`, their aliases and short forms): typing into its own pane is a takeover, and a new window, popup or
-shell command would run outside the guard;
-`wm new`, `resume`, `open` and `unarchive` (a fresh session would have no holds); `claude` by any path (a nested
-session); any command naming the workstream's `.claude/settings` files; `gh` or `git` run by a path rather
-than by name (the rules match the name); and any `git push` other than to the workstream's own branch. A push
-must name it: the branch, `HEAD`, `HEAD:<branch>` or `<branch>:<branch>`, never a bare `git push` or
-`git push origin`, which go wherever git config says; never `--tags`, `--delete`, `--all`, `--mirror` or a `:ref`
-deletion. `git -c`, `git config` changes, `git symbolic-ref` moving `HEAD`, and setting `GIT_DIR`,
-`GIT_WORK_TREE`, `GIT_COMMON_DIR` or `GIT_CONFIG*` are refused too, since they change where a push goes, as is a
-program named by an expansion. The guard reads commands behind `{ }`, `if`, `while` and `!` and inside `$(...)` and
-backticks, but it is no shell parser.
+prompt):
+
+- every `tmux` command except reads (`list-*`, `display-message`, `show-*`, `has-session`, `capture-pane`, their
+  aliases and short forms): typing into its own pane is a takeover, and a new window, popup or shell command would
+  run outside the guard;
+- `wm new`, `resume`, `open`, `unarchive`, `app-server`, `dashboard` and `next`, which start a session without holds
+  or can type into one; `claude` by any path (a nested session); wm's own code run from Python (`python -m
+  agentmgr`, or any Python command naming `agentmgr`);
+- any command naming the workstream's `.claude/settings` files, or wm's home folder (`~/.agents-manager`,
+  `$AGENTMGR_HOME` or its resolved path), whose database decides the holds; only the shared memory folder inside
+  it stays open;
+- `gh` or `git` run by a path rather than by name (the rules match the name), `gh` with flags before the command
+  group (`gh -R o/r issue close 3`, which no rule matches), and `gh pr checkout`;
+- any `git push` other than to the workstream's own branch on a configured remote. A push must name the remote by
+  name, never a URL or path (`https://…`, `git@host:…`, `/…`, `./…`, `~/…`, `file:…`, or `--repo`), and must name
+  the branch: the branch, `HEAD:<branch>` or `<branch>:<branch>`. Never a bare `git push`, `git push origin` or
+  `git push origin HEAD`, which go wherever git config or a moved `HEAD` says; never `--tags`, `--delete`,
+  `--all`, `--mirror` or a `:ref` deletion;
+- what changes where a push goes or which branch `HEAD` is on: `git -c`, `git config` changes, `git remote` other
+  than listing it (`-v`, `show`, `get-url`), `git symbolic-ref` moving `HEAD`, a `git checkout <branch> --` with no
+  path after the `--` (refused in every session, as a branch switch), and setting `GIT_DIR`, `GIT_WORK_TREE`,
+  `GIT_COMMON_DIR` or `GIT_CONFIG*`;
+- a program named by an expansion.
+
+The guard reads commands behind `{ }`, `if`, `while` and `!`, inside `$(...)` and backticks, `bash -c` (and the
+other shells) and `eval`, and past wrappers that run another program (`env`, `sudo`, `command`, `builtin`, `exec`,
+`time -p`, `nohup`, `coproc`, `nice`, `timeout`, `xargs`, `uv run` and the like), but it is no shell parser.
 
 The guard and the held rules are best-effort, because both read command text. They stop mistakes, and
 instructions injected through what the session reads, from reaching outside; they don't stop a determined evasion.
-Prefix commands (`env`, `nice`, `timeout`, `xargs`), `bash -c` and `eval`, and shell writes to git's own files fall
-to the permission mode (in auto mode, its own checks). `permission_mode = "bypassPermissions"` is refused for the inbox, because it
+A script the session writes and then runs, and shell writes to git's own files, fall to the permission mode (in
+auto mode, its own checks). `permission_mode = "bypassPermissions"` is refused for the inbox, because it
 also skips Claude Code's own protection of `.claude/`. *(Added after the final review: a session could lift
-its own holds through `wm hook` or `tmux send-keys`, or sidestep them with a nested session.)*
+its own holds through `wm hook` or `tmux send-keys`, or sidestep them with a nested session. A later review
+added the `gh` flag order, `HEAD` moves, URL pushes, `git remote`, wm's home and the wrappers.)*
 
 The built-in list lives in one place in wm's code, with tests that each rule matches the commands it is meant
 to hold, and is documented in `docs/cli.md` so a user can see what is held. A user can add rules but not remove

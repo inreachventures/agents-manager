@@ -102,7 +102,7 @@ archived, so the same work does not get a second workstream later. To free an id
 | `--env KEY=VALUE` (repeatable) | Added to the session's environment and applied again on `resume`. Values are stored in plain text in `wm`'s database, so do not put secrets in them. |
 | `--deny-tool RULE` (repeatable) | Added to the workstream's `.claude/settings.json` deny rules. Deny rules hold in every permission mode, and nobody can approve them, including the user when they later work in the session. |
 | `--ask-tool RULE` (repeatable) | Added to the workstream's `.claude/settings.json` ask rules. Claude Code asks before every matching call, in `auto` and `bypassPermissions` too, so an unattended session cannot run it, and a user who later works in the session can approve it. (In `dontAsk` mode Claude Code refuses a matching call instead of asking.) An unattended session that tries one waits on the prompt until someone answers, so tell it which actions to leave alone. Prefer this to `--deny-tool` for anything the user may want done once they take over, such as merging a PR. |
-| `--asks-until-takeover` | The `--ask-tool` rules hold only until the user takes the session over: the first prompt typed into it other than the one `wm` started it with. Turns Claude Code sends on its own, such as a background task reporting back, don't count. `wm` then removes them from the workstream's `.claude/settings.json`, which the running session reloads, and they do not come back on `resume`. The permission mode, environment and deny rules stay. Use it when the ask rules are there only to keep the unattended session off some actions, so the user is not asked before each one once they are working in it. Needs at least one `--ask-tool`. |
+| `--asks-until-takeover` | The `--ask-tool` rules hold only until the user takes the session over: the first prompt typed into it other than the one `wm` started it with. Turns Claude Code starts on its own, such as a background task reporting back or a scheduled task or `/loop` wakeup firing, don't count. `wm` then removes them from the workstream's `.claude/settings.json`, which the running session reloads, and they do not come back on `resume`. The permission mode, environment and deny rules stay. Use it when the ask rules are there only to keep the unattended session off some actions, so the user is not asked before each one once they are working in it. Needs at least one `--ask-tool`. |
 | `--json` | Print `{"key", "created", "archived", "folder"}` instead of prose. Python output from plugins while the workstream is made goes to stderr. Needs `--no-open` when a session starts, so a script cannot hang on `open`. |
 
 ```bash
@@ -205,7 +205,7 @@ interval_seconds = 120                    # how often the app checks; at least 3
 | `label` | none | Your label. Required: `enabled = true` without one does nothing, and `wm doctor` says so. |
 | `permission_mode` | `"auto"` | Passed to `wm new --permission-mode`; any mode it accepts except `bypassPermissions`, which also skips Claude Code's protection of `.claude/`. |
 | `ask_tools` | `[]` | Extra Claude Code permission rules to hold, added to the built-in ones. |
-| `env` | `{}` | Passed as `--env`. |
+| `env` | `{}` | Passed as `--env`, with the same rule: `PATH` and `AGENTMGR_*` keys are refused, since `wm` sets them. |
 | `interval_seconds` | `120` | Time between checks while the app (or the dashboard) is running. |
 
 A malformed value switches the inbox off until it is fixed; `wm doctor` reports it. It never guesses.
@@ -267,7 +267,9 @@ PR and comment on its own issue. These are held, and stay held until your first 
 
 The full list is `BUILTIN_ASK_TOOLS` in `src/agentmgr/holds.py`. You can add rules with `ask_tools` but not remove
 built-in ones. The hold lifts when you send the first prompt and does not return on `wm resume`; if you want the
-session to read a connector before then, take it over first.
+session to read a connector before then, take it over first. Only a prompt you type counts: a background task
+reporting back, a message from another session, or a scheduled task or `/loop` wakeup the session set up leaves the
+hold in place.
 
 The session comments on its issue only with `wm comment KEY --body TEXT` (or `--body-file PATH`, `-` for standard
 input). It posts to the first `github:` id the workstream holds, taken from `wm`'s own records and not from the
@@ -278,33 +280,44 @@ unattended, and only until you take over; after that, and in any other workstrea
 sent in your name.
 
 The held rules match command text, so `wm`'s guard (its `PreToolUse` hook) also refuses these until you take over.
-It reads commands behind `{ }`, `if`, `while`, `!` and inside `$(...)` and backticks:
+It reads commands behind `{ }`, `if`, `while`, `!`, inside `$(...)` and backticks, inside `bash -c` (and the other
+shells) and `eval`, and past wrappers that run another program (`env`, `sudo`, `command`, `builtin`, `exec`,
+`time -p`, `nohup`, `coproc`, `nice`, `timeout`, `xargs`, `uv run` and the like):
 
 - every `tmux` command except reads (`list-*`, `display-message`, `show-*`, `has-session`, `capture-pane` and their
   short forms): typing into its own pane would count as you taking over, and a new window or shell command would run
   outside the guard;
-- `wm new`, `resume`, `open` and `unarchive`, and `claude` by any path: a new session would have no holds;
-- any command naming the workstream's `.claude/settings` files, which hold the rules;
-- `gh` or `git` run by a path rather than by name, since the rules match the name;
-- `git push` other than to its own branch. The push must name it (`git push -u origin <branch>`, or `HEAD`,
-  `HEAD:<branch>`, `<branch>:<branch>`); a bare `git push` or `git push origin` goes wherever git config says, so it
-  is refused. Never `--tags`, `--delete`, `--all`, `--mirror`, `--prune` or a `:ref` deletion;
-- `git -c`, `git config` changes, `git symbolic-ref` moving `HEAD`, and setting `GIT_DIR`, `GIT_WORK_TREE`,
-  `GIT_COMMON_DIR` or any `GIT_CONFIG*` variable, which could change where a push goes;
+- `wm new`, `resume`, `open`, `unarchive`, `app-server`, `dashboard` and `next`, and `claude` by any path: each
+  starts a session without holds or can type into one. Running `wm`'s own code from Python (`python -m agentmgr`,
+  or any Python command naming `agentmgr`) is refused for the same reason;
+- any command naming the workstream's `.claude/settings` files, which hold the rules, or `wm`'s home folder
+  (`~/.agents-manager`, `$AGENTMGR_HOME`), whose database decides them. The shared memory folder inside it stays
+  open;
+- `gh` or `git` run by a path rather than by name, since the rules match the name; `gh` with its flags before the
+  command group (`gh -R owner/repo issue close 3`, which no rule matches: put them after); `gh pr checkout`;
+- `git push` other than to its own branch on a configured remote. The push names the remote by name, never a URL or
+  path (`https://…`, `git@host:…`, `/…`, `./…`, `~/…`, `file:…`, or `--repo`), and names the branch
+  (`git push -u origin <branch>`, `HEAD:<branch>`, `<branch>:<branch>`). A bare `git push`, `git push origin` or
+  `git push origin HEAD` goes wherever git config or the current `HEAD` says, so it is refused. Never `--tags`,
+  `--delete`, `--all`, `--mirror`, `--prune` or a `:ref` deletion;
+- what could change where a push goes or which branch `HEAD` is on: `git -c`, `git config` changes, `git remote`
+  other than listing it (`git remote`, `-v`, `show`, `get-url`), `git symbolic-ref` moving `HEAD`, and setting
+  `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR` or any `GIT_CONFIG*` variable;
 - a program named by an expansion (`$(which git) push`), which the guard can't see.
 
 The guard also refuses `wm hook` in attended sessions: it is for Claude Code's hooks, and a session calling it could
-fake your first prompt.
+fake your first prompt. In every session, `git checkout <branch> --` with no path after the `--` is refused like any
+other branch switch.
 
 Both the held rules and the guard read command text, so they are best-effort. They stop mistakes, and instructions
 injected through something the session reads, from reaching outside; they don't stop a session set on evading them.
-A prefix command (`env`, `nice`, `timeout`, `xargs`), `bash -c` or `eval`, and shell writes to git's own files (its
-config, `HEAD`) pass both, and fall to Claude Code's permission mode, which in auto mode means its own checks.
+A script the session writes and then runs, and shell writes to git's own files (its config, `HEAD`), pass both, and
+fall to Claude Code's permission mode, which in auto mode means its own checks.
 
 ### Limits
 
-- The held rules and the guard match command text (above). Commands behind a prefix command, `bash -c` or `eval`,
-  shell writes to git's files, and git aliases you have already defined fall to Claude Code's permission mode.
+- The held rules and the guard match command text (above). A script the session writes and runs, shell writes to
+  git's files, and git aliases you have already defined fall to Claude Code's permission mode.
   Treat the list as a strong default, not a sandbox.
 - A collaborator with write access to a repo could rename a label you once added to one of your issues into your
   inbox label. The issue's content is still yours, but the timing of the start isn't.
@@ -316,6 +329,9 @@ config, `HEAD`) pass both, and fall to Claude Code's permission mode, which in a
   and it stops at the first permission prompt. If that is you, set `permission_mode = "plan"`.
 - GitHub.com only, issues only, and only through `gh`. Nothing calls into your machine; it asks GitHub.
 - If the Mac is shut or asleep, the issue waits on GitHub and is picked up on wake.
+- Each pass looks at no more than the 50 oldest open issues that you opened, assigned to you and gave your label.
+  Newer ones wait until older ones are claimed or lose the label, and an issue left alone for failing a check keeps
+  its place among the 50 until you remove the label.
 
 `wm doctor` checks that `gh` is installed and logged in to github.com and that the config values are valid.
 It pairs well with two other Settings: Remote Control, to follow and steer the session from the Claude app, and
