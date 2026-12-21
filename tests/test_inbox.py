@@ -159,14 +159,22 @@ def test_permission_prompts_are_declined_until_the_user_arrives(env, monkeypatch
     decision = _hook(monkeypatch, capsys, ws, "PermissionRequest", **request)["hookSpecificOutput"]["decision"]
     assert decision["behavior"] == "deny"
     assert f"wm comment {ws.key}" in decision["message"]
+    transcript = ws.path / "transcript.jsonl"
+    request["transcript_path"] = str(transcript)
+
+    def typed(prompt):
+        with transcript.open("a") as f:
+            f.write(json.dumps({"type": "user", "promptSource": "typed", "origin": {"kind": "human"},
+                                "message": {"role": "user", "content": prompt}}) + "\n")
     # the prompt wm started the session with is not the user arriving
-    assert _hook(monkeypatch, capsys, ws, "UserPromptSubmit", prompt=workstream.TASK_FILE_PROMPT) == {}
+    typed(workstream.TASK_FILE_PROMPT)
+    assert _hook(monkeypatch, capsys, ws, "PermissionRequest", **request)["hookSpecificOutput"]["decision"]
     assert db.get_launch(db.connect(), ws.key).away
-    note = _hook(monkeypatch, capsys, ws, "UserPromptSubmit", prompt="go ahead")
-    assert note["hookSpecificOutput"]["additionalContext"].startswith("[wm] The user has joined this session.")
+    # the user's prompt is in the transcript by the first permission prompt of their turn, which reaches them
+    typed("go ahead")
+    assert _hook(monkeypatch, capsys, ws, "PermissionRequest", **request) == {}
     launch = db.get_launch(db.connect(), ws.key)
     assert not launch.away and launch.issue == "acme/web#3" and launch.permission_mode == "manual"
-    assert _hook(monkeypatch, capsys, ws, "PermissionRequest", **request) == {}  # Claude Code asks the user now
 
 
 def test_other_sessions_get_their_permission_prompts(env, monkeypatch, capsys):

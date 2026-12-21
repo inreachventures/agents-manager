@@ -1,9 +1,10 @@
 import json
 import time
+from pathlib import Path
 
 import pytest
 
-from agentmgr import db
+from agentmgr import db, hooks
 from agentmgr import workstream as ws_mod
 
 from .conftest import sh
@@ -770,12 +771,30 @@ def _settings(ws) -> dict:
     return json.loads((ws.path / ".claude" / "settings.json").read_text())["permissions"]
 
 
-def _prompt(monkeypatch, capsys, ws, prompt):
+TYPED = {"promptSource": "typed", "turnOrigin": "human", "origin": {"kind": "human"}}
+SCHEDULED = {"isMeta": True, "promptSource": "system", "turnOrigin": "scheduled", "wakeupSource": "loop_wakeup"}
+
+
+def _transcript(ws) -> Path:
+    return ws.path / "transcript.jsonl"
+
+
+def _record(ws, entry: dict) -> None:
+    with _transcript(ws).open("a") as f:
+        f.write(json.dumps(entry) + "\n")
+
+
+def _prompt(monkeypatch, capsys, ws, prompt, marks=TYPED, event="PostToolUse"):
+    """A prompt as Claude Code 2.1.353 delivers it: `UserPromptSubmit` before the prompt is in the transcript (the
+    same payload whoever sent it), then the prompt recorded with its marks, then the first tool call (or the end of
+    the turn). Returns what the later hook printed."""
     from .test_guard_hooks import run_hook
 
     monkeypatch.setattr("agentmgr.notify.notify", lambda *a: None)
-    out = run_hook(monkeypatch, capsys, "UserPromptSubmit", {"session_id": ws.session_id, "cwd": ws.folder,
-                                                             "prompt": prompt})
+    base = {"session_id": ws.session_id, "cwd": ws.folder, "transcript_path": str(_transcript(ws))}
+    assert run_hook(monkeypatch, capsys, "UserPromptSubmit", {**base, "prompt": prompt}) == ""
+    _record(ws, {"type": "user", **marks, "message": {"role": "user", "content": prompt}})
+    out = run_hook(monkeypatch, capsys, event, {**base, "tool_name": "Read", "tool_input": {}, "tool_response": {}})
     return json.loads(out) if out else {}
 
 
@@ -894,6 +913,39 @@ def test_a_background_task_reporting_back_is_not_a_takeover(env, monkeypatch, ca
     out = _prompt(monkeypatch, capsys, ws, pasted)  # a paste the user sends is their message
     assert "user has joined this session" in out["hookSpecificOutput"]["additionalContext"]
     assert "ask" not in _settings(ws)
+
+
+def test_a_scheduled_prompt_is_not_a_takeover(env, monkeypatch, capsys):
+    ws = _until_takeover("scheduled")
+    assert _prompt(monkeypatch, capsys, ws, "check the build", marks=SCHEDULED) == {}
+    assert _settings(ws)["ask"] == ASKS
+    out = _prompt(monkeypatch, capsys, ws, "check the build")  # the same words, typed
+    assert "user has joined this session" in out["hookSpecificOutput"]["additionalContext"]
+
+
+def test_a_prompt_without_marks_is_not_a_takeover(env, monkeypatch, capsys):
+    ws = _until_takeover("old claude")
+    assert _prompt(monkeypatch, capsys, ws, "ok", marks={"promptSource": "typed"}) == {}  # no origin: can't tell
+    assert _prompt(monkeypatch, capsys, ws, "ok", marks={}) == {}
+    assert _settings(ws)["ask"] == ASKS
+
+
+def test_takeover_at_the_end_of_a_turn_without_tools(env, monkeypatch, capsys):
+    ws = _until_takeover("no tools")
+    assert _prompt(monkeypatch, capsys, ws, "hi", event="Stop") == {}  # nobody left to tell
+    assert "ask" not in _settings(ws)
+
+
+def test_tool_results_after_the_prompt_dont_hide_it(env, monkeypatch, capsys):
+    ws = _until_takeover("long turn")
+    _record(ws, {"type": "user", **TYPED, "message": {"role": "user", "content": "go"}})
+    for _ in range(300):  # past the first block read from the end
+        _record(ws, {"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "content": "x" * 500}]}})
+        _record(ws, {"type": "assistant", "message": {"role": "assistant", "content": "promptSource " * 20}})
+    entry = hooks.latest_prompt_entry(_transcript(ws))
+    assert entry is not None and entry["message"]["content"] == "go"
+    assert hooks.latest_prompt_entry(ws.path / "missing.jsonl") is None
 
 
 def test_a_broken_launch_row_never_breaks_the_prompt(env, monkeypatch, capsys):

@@ -145,11 +145,14 @@ another way to do it, note it in TASK.md as waiting, carry on, and when nothing 
 nothing runs without the user.
 
 "Away" is a flag in the workstream's launch settings, set by the inbox. The user's first typed prompt clears it,
-by the same test as `--asks-until-takeover` (not the prompt wm started the session with, and not a turn Claude
-Code sends on its own); wm adds a note telling the session the user has joined. From then on prompts reach the
-user, who approves the waiting steps one by one or switches mode (Shift+Tab). The session stays in `manual` until
-the user changes it, and `wm resume` starts it in `manual` again. A turn wrongly taken for the user (a scheduled
-wakeup, see below) only ends the declining early: the session then stops at a prompt, which is safe.
+by the same test as `--asks-until-takeover`: not the prompt wm started the session with, and not a turn Claude
+Code sends on its own, such as a scheduled wakeup. The `UserPromptSubmit` hook can't tell those apart, so wm decides
+from the transcript, where Claude Code marks a person's prompt with `origin.kind` "human", at the turn's first
+permission prompt, tool call or end. Checking at the permission prompt means the first step the user asks for
+reaches them rather than being declined. From then on prompts reach the user, who approves the waiting steps one by
+one or switches mode (Shift+Tab). The session stays in `manual` until the user changes it, and `wm resume` starts it
+in `manual` again. A turn wrongly taken for the user would only end the declining early: the session then stops at
+a prompt, which is safe.
 
 **Telling the session.** The TASK.md wm writes for an inbox issue opens with a section saying that the session
 was started from an issue while the user is away, that anything needing approval waits until they're back, and
