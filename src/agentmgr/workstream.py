@@ -14,7 +14,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import claudetrust, db, gitops, naming, plugins, repos, templates, tmux
-from .config import PERMISSION_MODES, Config, get_config
+from .config import PERMISSION_MODES, Config, get_config, reserved_env_key
 
 
 class WorkstreamError(RuntimeError):
@@ -725,7 +725,6 @@ def claude_command(ws: db.Workstream, *, resume: bool, initial_prompt: str | Non
     return cmd
 
 
-RESERVED_ENV_PREFIX = "AGENTMGR_"  # wm's own settings: AGENTMGR_HOME in a session would point its hooks at another DB
 
 
 def parse_env(pairs: list[str]) -> dict[str, str]:
@@ -734,7 +733,7 @@ def parse_env(pairs: list[str]) -> dict[str, str]:
         key, sep, value = pair.partition("=")
         if not sep or not key:
             raise WorkstreamError(f"--env {pair!r} must look like NAME=value")
-        if key == "PATH" or key.startswith(RESERVED_ENV_PREFIX):
+        if reserved_env_key(key):
             raise WorkstreamError(f"--env {key} is set by wm and can't be overridden")
         env[key] = value
     return env

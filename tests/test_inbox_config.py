@@ -120,3 +120,11 @@ def test_save_refuses_enabled_without_label(env):
     with pytest.raises(ValueError):
         save_github_inbox(False, "a,b")
     assert path.read_text() == before
+
+
+@pytest.mark.parametrize("key", ["PATH", "AGENTMGR_HOME", "AGENTMGR_AUX"])
+def test_env_keys_wm_sets_are_problems(env, key):
+    _write(f'[github_inbox]\nenabled = true\nlabel = "ws-alice"\nenv = {{ {key} = "/tmp/x", AWS_PROFILE = "ro" }}\n')
+    inbox, problems = load_github_inbox()
+    assert problems == [f"env {key} is set by wm and can't be overridden"]
+    assert not inbox.active

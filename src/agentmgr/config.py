@@ -150,6 +150,14 @@ class GithubInbox:
         return self.enabled and self.label is not None
 
 
+RESERVED_ENV_PREFIX = "AGENTMGR_"  # wm's own settings: AGENTMGR_HOME in a session would point its hooks at another DB
+
+
+def reserved_env_key(key: str) -> bool:
+    """A session environment key wm sets itself, which `--env` and the inbox's `env` may not override."""
+    return key == "PATH" or key.startswith(RESERVED_ENV_PREFIX)
+
+
 def _label_problem(label: str) -> str | None:
     if not label or label != label.strip():
         return "label must be non-empty, without leading or trailing whitespace"
@@ -208,6 +216,9 @@ def load_github_inbox() -> tuple[GithubInbox, list[str]]:
     if not isinstance(env, dict) or not all(isinstance(v, str) for v in env.values()):
         problems.append("env must be a table of strings")
         env = {}
+    for key in [k for k in env if reserved_env_key(k)]:
+        problems.append(f"env {key} is set by wm and can't be overridden")
+        del env[key]
     if isinstance(interval, bool) or not isinstance(interval, int) or interval < _MIN_INBOX_INTERVAL:
         problems.append(f"interval_seconds must be a whole number of at least {_MIN_INBOX_INTERVAL}")
         interval = 120

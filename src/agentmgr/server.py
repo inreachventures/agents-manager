@@ -217,7 +217,8 @@ def _scan(cfg: Config) -> dict:
     return {"found": [r.name for r in found], "problems": problems}
 
 
-_login: str | None = None  # the gh login, kept for the server's life once rpc_inbox_suggest_label has it
+_login: tuple[str, float] | None = None  # (gh login, when it was looked up) once rpc_inbox_suggest_label has it
+LOGIN_TTL = 600  # seconds the login is kept: the user may switch gh accounts while the app runs
 
 
 def setup() -> dict:
@@ -357,17 +358,23 @@ class Server:
         settings, _ = load_github_inbox()
         if not settings.active:
             return INBOX_IDLE_SECONDS
+        self._inbox_check(settings)
+        return settings.interval_seconds
+
+    def _inbox_check(self, settings) -> list:
+        """One pass; its problems (a failed search, an issue that failed or was left alone) become notices, each
+        once per server run. Returns the outcomes, none when another pass is running or the search failed."""
         try:
             outcomes = inbox_github.check(settings)
         except inbox_github.Busy:
-            return settings.interval_seconds
+            return []
         except inbox_github.GhError as e:
             self._inbox_notice("GitHub inbox", str(e))
-            return settings.interval_seconds
+            return []
         for o in outcomes:
             if o.kind in ("failed", "ignored"):
                 self._inbox_notice(o.url, o.detail)
-        return settings.interval_seconds
+        return outcomes
 
     def _inbox_notice(self, url: str, detail: str) -> None:
         if (url, detail) not in self.noticed_inbox:
@@ -653,29 +660,29 @@ class Server:
         return setup()
 
     def rpc_save_github_inbox(self, enabled: bool, label: str) -> dict:
-        """Switch the GitHub inbox on or off and set its label. Raises ValueError for a label GitHub can't have, or
-        for turning it on without one."""
-        save_github_inbox(bool(enabled), label if enabled or label else None)
+        """Switch the GitHub inbox on or off and set its label. A label GitHub can't have, or turning it on without
+        one, is an error the app shows as it is."""
+        try:
+            save_github_inbox(bool(enabled), label if enabled or label else None)
+        except ValueError as e:
+            raise workstream.WorkstreamError(str(e)) from None
         return setup()
 
     def rpc_inbox_suggest_label(self) -> dict:
-        """`ws-<gh login>`, lower-cased, or None when gh can't say who is logged in. Only a success is kept."""
+        """`ws-<gh login>`, lower-cased, or None when gh can't say who is logged in. Only a success is kept, and only
+        for LOGIN_TTL seconds."""
         global _login
-        if _login is None:
+        if _login is None or time.monotonic() - _login[1] >= LOGIN_TTL:
             try:
-                _login = inbox_github.me()
+                _login = (inbox_github.me(), time.monotonic())
             except inbox_github.GhError:
                 return {"label": None}
-        return {"label": f"ws-{_login}".lower()}
+        return {"label": f"ws-{_login[0]}".lower()}
 
     def rpc_inbox_check(self) -> dict:
-        """One pass now (the app calls it at launch and on wake). Raises if the search fails."""
+        """One pass now (the app calls it at launch and on wake). Problems are reported as notices, like the timer's."""
         settings, _ = load_github_inbox()
-        try:
-            outcomes = inbox_github.check(settings)
-        except inbox_github.Busy:
-            outcomes = []
-        return {"outcomes": [dataclasses.asdict(o) for o in outcomes]}
+        return {"outcomes": [dataclasses.asdict(o) for o in self._inbox_check(settings)]}
 
     def rpc_focus(self, active: bool) -> dict:
         """The app came to the front or went to the back: hooks notify only when nobody is looking (tmux.watched)."""
