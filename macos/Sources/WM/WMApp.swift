@@ -149,6 +149,7 @@ struct SettingsView: View {
     @State private var inboxProblems: [String] = []
     @State private var inboxError: String?
     @State private var savingInbox = false
+    @State private var labelSave: Task<Void, Never>?  // set while an edited label waits to be saved
     @State private var openAtLogin = SMAppService.mainApp.status == .enabled
     @State private var openAtLoginError: String?
 
@@ -207,7 +208,10 @@ struct SettingsView: View {
                     .onChange(of: labelFocused) { _, focused in
                         if !focused { saveInbox(enabled: inboxEnabled) }
                     }
-                    .disabled(savingInbox)
+                    // Saved as you type: a label left in the field with the window closed looked saved and wasn't.
+                    // Only while typing, so loading the saved label or the suggestion never saves.
+                    .onChange(of: inboxLabel) { if labelFocused { saveLabelSoon() } }
+                    .onDisappear { if labelSave != nil { saveInbox(enabled: inboxEnabled) } }
                 Text("Only issues you wrote, assigned to you and labelled by you, in repos wm knows. Create the "
                      + "label in each repo you use it in. Other options are in config.toml.")
                     .font(.caption)
@@ -261,21 +265,40 @@ struct SettingsView: View {
         inboxProblems = info?.problems ?? []
     }
 
+    /// Save the label once the typing pauses. An empty field waits: it is usually on its way to a new label.
+    private func saveLabelSoon() {
+        labelSave?.cancel()
+        labelSave = Task {
+            try? await Task.sleep(for: .milliseconds(800))
+            guard !Task.isCancelled,
+                  !inboxLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            saveInbox(enabled: inboxEnabled)
+        }
+    }
+
     /// Show the flip at once, save it, and put the switch back if the save fails (the typed label stays).
     private func saveInbox(enabled: Bool) {
-        guard !savingInbox else { return }
+        guard !savingInbox else { return }  // a label typed meanwhile is saved when this one is done
+        labelSave?.cancel()
+        labelSave = nil
         let before = inboxEnabled
         let label = inboxLabel.trimmingCharacters(in: .whitespacesAndNewlines)
         guard enabled != before || label != savedInboxLabel else { return }
+        let typed = inboxLabel
         inboxEnabled = enabled
         inboxError = nil
         savingInbox = true
         Task {
-            defer { savingInbox = false }
+            defer {
+                savingInbox = false
+                if inboxLabel != typed { saveLabelSoon() }
+            }
             do {
                 let saved: SetupInfo = try await model.backend.call(
                     "save_github_inbox", ["enabled": enabled, "label": label])
+                let current = inboxLabel
                 applyInbox(saved.githubInbox)
+                if labelFocused || current != typed { inboxLabel = current }  // never rewrite what is being typed
             } catch {
                 inboxEnabled = before
                 inboxError = error.localizedDescription
