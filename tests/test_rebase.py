@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from agentmgr import db, gitops, tmux
@@ -131,7 +133,10 @@ def test_send_text_types_into_the_session(env):
     try:
         tmux.new_session("T-1", env.root, ["cat"])
         tmux.send_text("T-1", "hello [wm] #1 'quoted'")
-        out = tmux.run("capture-pane", "-p", "-t", "=T-1:").stdout
-        assert out.count("hello [wm] #1 'quoted'") == 2  # echoed while typing, then printed by cat after Enter
+        deadline = time.monotonic() + 10
+        while (out := tmux.run("capture-pane", "-p", "-t", "=T-1:").stdout).count("hello [wm] #1 'quoted'") < 2:
+            assert time.monotonic() < deadline, out  # echoed while typing, then printed by cat after Enter
+            time.sleep(0.05)
+        assert out.count("hello [wm] #1 'quoted'") == 2
     finally:
         tmux.run("kill-server", check=False)

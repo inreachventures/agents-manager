@@ -178,9 +178,11 @@ def test_changes_to_one_workstream_wait_for_each_other(env, monkeypatch):
     srv = server.Server(io.StringIO())
     ws = ws_mod.new(launch=False, name="one change only", repo_queries=["web"])
     order = []
+    archiving = threading.Event()
 
     def slow_archive(key, force=False):
         order.append("archive starts")
+        archiving.set()
         time.sleep(0.5)
         order.append("archive ends")
         return ["archived"]
@@ -194,7 +196,7 @@ def test_changes_to_one_workstream_wait_for_each_other(env, monkeypatch):
     first = threading.Thread(target=srv.call, args=(json.dumps({"id": 1, "method": "archive",
                                                                 "params": {"key": ws.key}}),))
     first.start()
-    time.sleep(0.1)
+    assert archiving.wait(10)
     srv.call(json.dumps({"id": 2, "method": "add_repo", "params": {"key": ws.key, "repo": "ml"}}))
     first.join()
     assert order == ["archive starts", "archive ends", "add repo"]

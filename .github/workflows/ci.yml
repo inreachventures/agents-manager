@@ -43,7 +43,7 @@ jobs:
       - name: Lint
         run: .venv/bin/ruff check src tests macos/scripts
       - name: Test
-        run: .venv/bin/pytest -q
+        run: .venv/bin/pytest -q -n auto
 
   build:
     needs: test
